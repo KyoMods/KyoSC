@@ -45,8 +45,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @property (nonatomic, assign) CGFloat cachedTabBarHeight;
 @property (nonatomic, assign) BOOL loggedTabItems;
 @property (nonatomic, copy) NSString *lastPrefetchedTrackKey;
-@property (nonatomic, assign) CFTimeInterval playTapTrustUntil;
-@property (nonatomic, assign) BOOL playTapTrustPlaying;
+@property (nonatomic, copy) NSString *currentPlaySymbol;
 @end
 
 @implementation KyoSCGlassDockView
@@ -140,6 +139,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
     _miniPlayButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _miniPlayButton.tintColor = [UIColor whiteColor];
     [_miniPlayButton setImage:[UIImage systemImageNamed:@"play.fill" withConfiguration:playCfg] forState:UIControlStateNormal];
+    _currentPlaySymbol = @"play.fill";
     [_miniPlayButton addTarget:self action:@selector(handleMiniPlayDown:) forControlEvents:UIControlEventTouchDown];
     [_miniPlayButton addTarget:self action:@selector(handleMiniPlayCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [_miniPlayButton addTarget:self action:@selector(handleMiniPlayTap:) forControlEvents:UIControlEventTouchUpInside];
@@ -171,16 +171,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 - (BOOL)effectiveIsPlaying {
-    BOOL actual = [[KyoSCPlaybackBridge shared] isPlaying];
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now < self.playTapTrustUntil) {
-        if (actual == self.playTapTrustPlaying) {
-            self.playTapTrustUntil = 0.0;
-            return actual;
-        }
-        return self.playTapTrustPlaying;
-    }
-    return actual;
+    return [[KyoSCPlaybackBridge shared] effectiveIsPlaying];
 }
 
 - (void)startTimerAndObservers {
@@ -188,6 +179,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
     if (itemNote.length > 0) {
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:itemNote object:nil];
     }
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
 
@@ -427,7 +419,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 - (void)updateMiniProgressBar {
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
     NSTimeInterval dur = [bridge playableDuration];
-    NSTimeInterval prog = [bridge progressDuration];
+    NSTimeInterval prog = [bridge effectiveProgressDuration];
     CGFloat ratio = (dur > 0.0) ? (CGFloat)fmax(0.0, fmin(1.0, prog / dur)) : 0.0;
     CGRect tb = self.miniProgressTrack.bounds;
     self.miniProgressFill.frame = CGRectMake(0.0, 0.0, tb.size.width * ratio, tb.size.height);
@@ -536,9 +528,12 @@ static const CGFloat kStockTabRowHeight = 49.0;
     }
 
     BOOL playing = [self effectiveIsPlaying];
-    UIImageSymbolConfiguration *playCfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightRegular];
     NSString *playIcon = playing ? @"pause.fill" : @"play.fill";
-    [self.miniPlayButton setImage:[UIImage systemImageNamed:playIcon withConfiguration:playCfg] forState:UIControlStateNormal];
+    if (![playIcon isEqualToString:self.currentPlaySymbol]) {
+        self.currentPlaySymbol = playIcon;
+        UIImageSymbolConfiguration *playCfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightRegular];
+        [self.miniPlayButton setImage:[UIImage systemImageNamed:playIcon withConfiguration:playCfg] forState:UIControlStateNormal];
+    }
 
     [self updateMiniProgressBar];
 
@@ -573,16 +568,9 @@ static const CGFloat kStockTabRowHeight = 49.0;
 - (void)handleMiniPlayTap:(UIButton *)sender {
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.impactHaptic impactOccurred];
-    BOOL nextPlaying = ![self effectiveIsPlaying];
-    self.playTapTrustPlaying = nextPlaying;
-    self.playTapTrustUntil = CACurrentMediaTime() + 1.2;
-    UIImageSymbolConfiguration *playCfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightRegular];
-    [self.miniPlayButton setImage:[UIImage systemImageNamed:(nextPlaying ? @"pause.fill" : @"play.fill") withConfiguration:playCfg] forState:UIControlStateNormal];
-    [[KyoSCPlaybackBridge shared] togglePlayPause];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf refreshPlaybackState];
-    });
+    BOOL nextPlaying = ![[KyoSCPlaybackBridge shared] effectiveIsPlaying];
+    [[KyoSCPlaybackBridge shared] setPlaying:nextPlaying];
+    [self refreshPlaybackState];
 }
 
 - (void)handleMiniNextDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.86); }

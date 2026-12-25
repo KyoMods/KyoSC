@@ -42,23 +42,30 @@ FOUNDATION_EXPORT UIColor *KyoSCAccentColor(void); // SoundCloud orange #FF5500
 - (KyoSCArtworkPalette *)paletteForImage:(UIImage *)image;
 @end
 
+FOUNDATION_EXPORT NSNotificationName const KyoSCPlaybackStateDidChangeNotification;
+
 @interface KyoSCPlaybackBridge : NSObject
 + (instancetype)shared;
 - (nullable id)playbackService;
 - (nullable id)currentItem;
 - (BOOL)hasActiveTrack;
 - (BOOL)isPlaying;
+- (BOOL)effectiveIsPlaying;
 - (NSTimeInterval)progressDuration;
+- (NSTimeInterval)effectiveProgressDuration;
 - (NSTimeInterval)playableDuration;
 - (NSInteger)positionMs;
 - (NSInteger)durationSeconds;
 - (BOOL)isShuffled;
-- (NSInteger)repeatMode; // 0 = off, 1 = one, 2 = all
+- (BOOL)effectiveShuffled;
+- (NSInteger)repeatMode; // 0 = off, 1 = one, 2 = all (SC cycle: 0 -> 2 -> 1 -> 0)
+- (NSInteger)effectiveRepeatMode;
 - (NSString *)currentTrackKey;
 - (NSString *)currentTitle;
 - (NSString *)currentArtist;
 - (nullable NSString *)currentAlbum;
 - (BOOL)isCurrentTrackExplicit;
+- (void)setPlaying:(BOOL)playing;
 - (void)togglePlayPause;
 - (void)playNext;
 - (void)playPrevious;
@@ -67,6 +74,15 @@ FOUNDATION_EXPORT UIColor *KyoSCAccentColor(void); // SoundCloud orange #FF5500
 - (void)toggleRepeatMode;
 - (nullable NSString *)itemChangedNotificationName;
 - (BOOL)openArtistProfile;
+
+// Event-driven updates fed from Logos hooks in KyoSCGlassUI.x
+- (void)registerNativePlayer:(nullable id)nativePlayer;
+- (void)noteTransitionState:(NSInteger)state reason:(NSUInteger)reason item:(nullable id)item;
+- (void)noteProgressDuration:(NSTimeInterval)duration;
+- (void)noteExternalPlayCommand:(BOOL)playing;
+- (void)noteRepeatModeChanged:(NSInteger)mode;
+- (void)noteShuffledChanged:(BOOL)shuffled;
+- (void)clearTransientIntentsForTrackChange;
 @end
 
 NS_ASSUME_NONNULL_END

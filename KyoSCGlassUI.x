@@ -35,6 +35,29 @@
 - (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion;
 @end
 
+@interface KyoSCStateTransitionCompat : NSObject
+- (NSInteger)state;
+- (NSUInteger)reason;
+- (id)item;
+@end
+
+@interface _TtC8Playback15PlaybackService : NSObject
+- (void)playerDidTransitionToState:(id)transition;
+- (void)playerDidProgressToDuration:(double)duration;
+- (void)play;
+- (void)pause;
+- (void)setRepeatMode:(NSInteger)mode;
+- (void)setShuffled:(BOOL)shuffled;
+@end
+
+@interface _TtC8Playback17NativeQueuePlayer : NSObject
+- (NSInteger)currentPlayState;
+- (double)progressDuration;
+- (void)play;
+- (void)pause;
+- (void)seekToTime:(double)time;
+@end
+
 static const void *kKyoSCDockKey = &kKyoSCDockKey;
 static const void *kKyoSCPlayerKey = &kKyoSCPlayerKey;
 static const void *kKyoSCLauncherKey = &kKyoSCLauncherKey;
@@ -86,6 +109,71 @@ static void KyoSCSuppressNativeMiniPlayer(UIView *view, UIView *rootView) {
     }
 }
 
+static NSString *KyoSCFormatColor(CGColorRef color) {
+    if (!color) return @"";
+    CGFloat a = CGColorGetAlpha(color);
+    if (a < 0.01) return @"";
+    const CGFloat *c = CGColorGetComponents(color);
+    size_t n = CGColorGetNumberOfComponents(color);
+    if (n == 2) {
+        int v = (int)lrint(c[0] * 255.0);
+        return [NSString stringWithFormat:@" bg=#%02X%02X%02X@%.2f", v, v, v, a];
+    }
+    if (n >= 3) {
+        return [NSString stringWithFormat:@" bg=#%02X%02X%02X@%.2f",
+                (int)lrint(c[0] * 255.0), (int)lrint(c[1] * 255.0), (int)lrint(c[2] * 255.0), a];
+    }
+    return @"";
+}
+
+static void KyoSCDumpLayerNode(CALayer *layer, NSUInteger depth, NSUInteger *count, NSMutableString *out) {
+    if (!layer || depth > 14 || *count >= 260) return;
+    if (layer.hidden || layer.opacity < 0.01) return;
+    (*count)++;
+    NSString *pad = [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0];
+    CGRect f = layer.frame;
+    id del = layer.delegate;
+    NSString *delName = del ? NSStringFromClass([del class]) : @"-";
+    if (delName.length > 52) delName = [delName substringToIndex:52];
+    NSMutableString *line = [NSMutableString stringWithFormat:@"%@%@ {%.0f,%.0f %.0fx%.0f} d=%@",
+                             pad, NSStringFromClass(layer.class), f.origin.x, f.origin.y, f.size.width, f.size.height, delName];
+    [line appendString:KyoSCFormatColor(layer.backgroundColor)];
+    if (layer.cornerRadius > 0.1) [line appendFormat:@" r=%.1f", layer.cornerRadius];
+    if (layer.masksToBounds) [line appendString:@" clip"];
+    id c = layer.contents;
+    if (c) {
+        if (CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID()) {
+            CGImageRef img = (__bridge CGImageRef)c;
+            [line appendFormat:@" IMG=%lux%lu", (unsigned long)CGImageGetWidth(img), (unsigned long)CGImageGetHeight(img)];
+        } else {
+            [line appendFormat:@" c=%@", NSStringFromClass([c class])];
+        }
+    }
+    [out appendFormat:@"%@\n", line];
+    for (CALayer *sub in layer.sublayers) {
+        KyoSCDumpLayerNode(sub, depth + 1, count, out);
+    }
+}
+
+static void KyoSCDumpTabVC(_TtC10SoundCloud20RootTabBarController *root, NSUInteger index) {
+    static NSMutableSet<NSNumber *> *dumped = nil;
+    if (!dumped) dumped = [NSMutableSet set];
+    if ([dumped containsObject:@(index)]) return;
+    UIViewController *sel = root.selectedViewController;
+    if (!sel || !sel.viewIfLoaded) return;
+    [dumped addObject:@(index)];
+    NSMutableString *dump = [NSMutableString stringWithFormat:@"=== KyoSCLayers tab=%lu ===\n", (unsigned long)index];
+    NSUInteger count = 0;
+    KyoSCDumpLayerNode(sel.viewIfLoaded.layer, 0, &count, dump);
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs) {
+        NSString *path = [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"kyosc_layers_%lu.txt", (unsigned long)index]];
+        NSError *werr = nil;
+        BOOL ok = [dump writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&werr];
+        os_log(OS_LOG_DEFAULT, "KyoSCLayers WROTE %{public}@ ok=%d len=%lu err=%{public}@", path, ok, (unsigned long)dump.length, werr);
+    }
+}
+
 @interface KyoSCGlassDockCoordinator : NSObject <KyoSCGlassDockDelegate>
 @property (nonatomic, weak) _TtC10SoundCloud20RootTabBarController *rootController;
 @property (nonatomic, strong) KyoSCGlassDockView *dockView;
@@ -111,6 +199,14 @@ static void KyoSCSuppressNativeMiniPlayer(UIView *view, UIView *rootView) {
     }
     [root.view bringSubviewToFront:self.dockView];
     [self syncStateAnimated:NO];
+    static BOOL gKyoSCQueuedHomeDump = NO;
+    if (!gKyoSCQueuedHomeDump) {
+        gKyoSCQueuedHomeDump = YES;
+        __weak _TtC10SoundCloud20RootTabBarController *weakRoot = root;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakRoot) KyoSCDumpTabVC(weakRoot, weakRoot.selectedIndex);
+        });
+    }
 }
 
 - (void)syncStateAnimated:(BOOL)animated {
@@ -218,6 +314,10 @@ static void KyoSCSuppressNativeMiniPlayer(UIView *view, UIView *rootView) {
         root.selectedIndex = index;
     }
     [self syncStateAnimated:YES];
+    __weak _TtC10SoundCloud20RootTabBarController *weakRoot = root;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakRoot) KyoSCDumpTabVC(weakRoot, index);
+    });
 }
 
 - (void)glassDockDidTapMiniPlayer:(KyoSCGlassDockView *)dock
@@ -383,6 +483,77 @@ static KyoSCGlassDockCoordinator *KyoSCGetCoordinator(_TtC10SoundCloud20RootTabB
 %end
 %end
 
+%group SCPlaybackSyncHooks
+%hook _TtC8Playback15PlaybackService
+
+- (void)playerDidTransitionToState:(id)transition {
+    %orig;
+    if (!transition) return;
+    NSInteger state = [transition respondsToSelector:@selector(state)] ? [(KyoSCStateTransitionCompat *)transition state] : -1;
+    NSUInteger reason = [transition respondsToSelector:@selector(reason)] ? [(KyoSCStateTransitionCompat *)transition reason] : 0;
+    id item = [transition respondsToSelector:@selector(item)] ? [(KyoSCStateTransitionCompat *)transition item] : nil;
+    [[KyoSCPlaybackBridge shared] noteTransitionState:state reason:reason item:item];
+}
+
+- (void)playerDidProgressToDuration:(double)duration {
+    %orig;
+    [[KyoSCPlaybackBridge shared] noteProgressDuration:duration];
+}
+
+- (void)play {
+    [[KyoSCPlaybackBridge shared] noteExternalPlayCommand:YES];
+    %orig;
+}
+
+- (void)pause {
+    [[KyoSCPlaybackBridge shared] noteExternalPlayCommand:NO];
+    %orig;
+}
+
+- (void)setRepeatMode:(NSInteger)mode {
+    %orig;
+    [[KyoSCPlaybackBridge shared] noteRepeatModeChanged:mode];
+}
+
+- (void)setShuffled:(BOOL)shuffled {
+    %orig;
+    [[KyoSCPlaybackBridge shared] noteShuffledChanged:shuffled];
+}
+
+%end
+%end
+
+%group SCNativePlayerSyncHooks
+%hook _TtC8Playback17NativeQueuePlayer
+
+- (NSInteger)currentPlayState {
+    [[KyoSCPlaybackBridge shared] registerNativePlayer:self];
+    return %orig;
+}
+
+- (double)progressDuration {
+    [[KyoSCPlaybackBridge shared] registerNativePlayer:self];
+    return %orig;
+}
+
+- (void)play {
+    [[KyoSCPlaybackBridge shared] registerNativePlayer:self];
+    %orig;
+}
+
+- (void)pause {
+    [[KyoSCPlaybackBridge shared] registerNativePlayer:self];
+    %orig;
+}
+
+- (void)seekToTime:(double)time {
+    [[KyoSCPlaybackBridge shared] registerNativePlayer:self];
+    %orig;
+}
+
+%end
+%end
+
 void KyoSCInitGlassUI(void) {
     NSUInteger installed = 0;
     if (objc_getClass("_TtC10SoundCloud20RootTabBarController")) { %init(RootTabBarGlassHooks); installed++; }
@@ -390,5 +561,7 @@ void KyoSCInitGlassUI(void) {
     if (objc_getClass("_TtC11SCPlayerKit27NewMiniplayerViewController")) { %init(SCMiniPlayerSuppressHooks); installed++; }
     if (objc_getClass("_TtC11SCPlayerKit31NewMiniplayerPageViewController") && objc_getClass("_TtC11SCPlayerKit31NewMiniplayerItemViewController")) { %init(SCMiniPlayerExtraSuppressHooks); installed++; }
     if (objc_getClass("_TtC10SoundCloud24FullScreenPlayerLauncher")) { %init(SCPlayerLauncherGlassHooks); installed++; }
+    if (objc_getClass("_TtC8Playback15PlaybackService")) { %init(SCPlaybackSyncHooks); installed++; }
+    if (objc_getClass("_TtC8Playback17NativeQueuePlayer")) { %init(SCNativePlayerSyncHooks); installed++; }
     os_log(OS_LOG_DEFAULT, "KyoSC Glass UI initialized (installed=%{public}lu)", (unsigned long)installed);
 }

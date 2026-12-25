@@ -244,14 +244,6 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, assign) BOOL hasAnimatedArtworkScale;
 @property (nonatomic, assign) BOOL currentArtworkPlayingState;
 @property (nonatomic, copy) NSString *currentPlaySymbol;
-@property (nonatomic, assign) CFTimeInterval playTapTrustUntil;
-@property (nonatomic, assign) BOOL playTapTrustPlaying;
-@property (nonatomic, assign) CFTimeInterval shuffleTapTrustUntil;
-@property (nonatomic, assign) BOOL shuffleTapTrustValue;
-@property (nonatomic, assign) CFTimeInterval repeatTapTrustUntil;
-@property (nonatomic, assign) NSInteger repeatBeforeTap;
-@property (nonatomic, assign) CFTimeInterval seekTrustUntil;
-@property (nonatomic, assign) NSTimeInterval seekTrustTarget;
 @end
 
 @implementation KyoSCGlassPlayerViewController
@@ -322,6 +314,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleTrackChanged:) name:noteName object:nil];
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleLyricsUpdated:) name:KyoSCLyricsDidUpdateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackStateChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIApplicationDidBecomeActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIApplicationWillResignActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
@@ -368,8 +361,6 @@ static const NSTimeInterval kLyricsOut = 0.16;
     _karaokeView.hidden = YES;
     __weak typeof(self) weakSelf = self;
     _karaokeView.onSeek = ^(NSTimeInterval targetSec) {
-        weakSelf.seekTrustTarget = targetSec;
-        weakSelf.seekTrustUntil = CACurrentMediaTime() + 1.0;
         NSTimeInterval dur = [[KyoSCPlaybackBridge shared] playableDuration];
         weakSelf.elapsedLabel.text = KyoSCFormatDuration(targetSec);
         weakSelf.remainingLabel.text = [NSString stringWithFormat:@"-%@", KyoSCFormatDuration(MAX(0.0, dur - targetSec))];
@@ -451,24 +442,28 @@ static const NSTimeInterval kLyricsOut = 0.16;
     [_contentView addSubview:_remainingLabel];
 }
 
-// Pixel-calibrated against Chroma 1170x2532 screenshot (cmp-controls-final.png):
-// shuffle=22w (15.5pt), skip=39x23 (24pt), play/pause=25x35 (43pt), repeat=21x21 (16pt),
-// quote.bubble=20x20 (15.5pt), queue=15x14 (custom 3-bar template), scrubber=7pt.
+// Pixel-calibrated against Chroma 1170x2532 (cmp-footer-exact.png):
+// LEFT quote.bubble = 22.0x20.7pt (66x62px), MID device/AirPlay = 19.0x16.3pt (57x49px),
+// RIGHT queue = 15.3x14.7pt (46x44px), bright crisp white bars.
 - (UIImage *)makeChromaQueueIcon {
-    CGSize sz = CGSizeMake(16.0, 15.0);
+    CGSize sz = CGSizeMake(16.0, 16.0);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
     UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         [[UIColor whiteColor] setStroke];
         [[UIColor whiteColor] setFill];
-        UIBezierPath *top = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.0, 1.5, 14.0, 4.0) cornerRadius:2.0];
-        top.lineWidth = 1.5;
+        UIBezierPath *top = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.1, 1.4, 13.8, 4.4) cornerRadius:2.2];
+        top.lineWidth = 1.65;
         [top stroke];
-        UIBezierPath *mid = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.0, 8.2, 14.0, 1.6) cornerRadius:0.8];
+        UIBezierPath *mid = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.4, 8.6, 15.2, 1.85) cornerRadius:0.92];
         [mid fill];
-        UIBezierPath *bot = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.0, 12.2, 14.0, 1.6) cornerRadius:0.8];
+        UIBezierPath *bot = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.4, 13.1, 15.2, 1.85) cornerRadius:0.92];
         [bot fill];
     }];
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+- (UIImageSymbolConfiguration *)lyricsSymbolConfiguration {
+    return [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
 }
 
 - (void)setupTransport {
@@ -517,18 +512,18 @@ static const NSTimeInterval kLyricsOut = 0.16;
 }
 
 - (void)setupFooter {
-    UIImageSymbolConfiguration *quoteCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.5 weight:UIImageSymbolWeightRegular];
-    _commentsButton = [self makeBareButtonWithSymbol:@"quote.bubble" config:quoteCfg action:@selector(handleCommentsTapped:)];
+    _commentsButton = [self makeBareButtonWithSymbol:@"quote.bubble" config:[self lyricsSymbolConfiguration] action:@selector(handleCommentsTapped:)];
     _commentsButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.65];
 
     _routePickerView = [[AVRoutePickerView alloc] init];
     _routePickerView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.65];
     _routePickerView.activeTintColor = KyoSCAccentColor();
     _routePickerView.prioritizesVideoDevices = NO;
-    _routePickerView.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    // Full 1.0x scale matches Chroma's middle device icon width/height (~18.2x17.0pt vs 19.0x16.3pt).
+    _routePickerView.transform = CGAffineTransformIdentity;
 
     _queueButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    _queueButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+    _queueButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
     [_queueButton setImage:[self makeChromaQueueIcon] forState:UIControlStateNormal];
     [_queueButton addTarget:self action:@selector(handleButtonDown:) forControlEvents:UIControlEventTouchDown];
     [_queueButton addTarget:self action:@selector(handleButtonCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
@@ -612,16 +607,14 @@ static const NSTimeInterval kLyricsOut = 0.16;
 }
 
 - (BOOL)effectiveIsPlaying {
-    BOOL actual = [[KyoSCPlaybackBridge shared] isPlaying];
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now < self.playTapTrustUntil) {
-        if (actual == self.playTapTrustPlaying) {
-            self.playTapTrustUntil = 0.0;
-            return actual;
-        }
-        return self.playTapTrustPlaying;
-    }
-    return actual;
+    return [[KyoSCPlaybackBridge shared] effectiveIsPlaying];
+}
+
+- (void)handlePlaybackStateChanged:(NSNotification *)note {
+    if (!self.viewIfLoaded) return;
+    [self updateUtilityState];
+    [self updateProgressUI];
+    [self updateFlowMotion];
 }
 
 - (void)updateFlowMotion {
@@ -702,7 +695,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
         }
         self.isTransitioning = NO;
         self.karaokeView.pausedForTransition = NO;
-        [self updateArtworkScaleForPlaying:[[KyoSCPlaybackBridge shared] isPlaying] animated:YES];
+        [self updateArtworkScaleForPlaying:[self effectiveIsPlaying] animated:YES];
         [self updateFlowMotion];
     });
 }
@@ -1087,7 +1080,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
     }
     BOOL enabled = available;
     NSString *sym = self.lyricsOpen ? @"quote.bubble.fill" : @"quote.bubble";
-    UIImageSymbolConfiguration *quoteCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.5 weight:UIImageSymbolWeightRegular];
+    UIImageSymbolConfiguration *quoteCfg = [self lyricsSymbolConfiguration];
     UIColor *tint = self.lyricsOpen ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.65];
     CGFloat alpha = enabled ? 1.0 : 0.42;
     void (^apply)(void) = ^{
@@ -1218,6 +1211,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
                                              handler:^(UIAction *action) {
             KyoSCSetLyricsSimulateWordsEnabled(!simOn);
         }];
+        simAct.subtitle = @"Estimated word sweep for line-timed lyrics";
         simAct.state = simOn ? UIMenuElementStateOn : UIMenuElementStateOff;
         [lyricsActions addObject:simAct];
 
@@ -1253,24 +1247,11 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)updateUtilityState {
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
-    CFTimeInterval now = CACurrentMediaTime();
-
-    BOOL shuffled = [bridge isShuffled];
-    if (now < self.shuffleTapTrustUntil) {
-        if (shuffled == self.shuffleTapTrustValue) self.shuffleTapTrustUntil = 0.0;
-        else shuffled = self.shuffleTapTrustValue;
-    }
+    BOOL shuffled = [bridge effectiveShuffled];
     self.shuffleButton.tintColor = shuffled ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.84];
     self.shuffleDot.hidden = !shuffled;
 
-    NSInteger repeat = [bridge repeatMode];
-    if (now < self.repeatTapTrustUntil) {
-        if (repeat != self.repeatBeforeTap) {
-            self.repeatTapTrustUntil = 0.0;
-        } else {
-            repeat = (self.repeatBeforeTap + 1) % 3;
-        }
-    }
+    NSInteger repeat = [bridge effectiveRepeatMode];
     UIImageSymbolConfiguration *repeatCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightRegular];
     NSString *sym = (repeat == 1) ? @"repeat.1" : @"repeat";
     [self.repeatButton setImage:[UIImage systemImageNamed:sym withConfiguration:repeatCfg] forState:UIControlStateNormal];
@@ -1289,14 +1270,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
     if (self.scrubber.scrubbing) return;
     NSTimeInterval dur = [bridge playableDuration];
-    NSTimeInterval prog = [bridge progressDuration];
-    if (CACurrentMediaTime() < self.seekTrustUntil) {
-        if (fabs(prog - self.seekTrustTarget) < 2.0) {
-            self.seekTrustUntil = 0.0;
-        } else {
-            prog = self.seekTrustTarget;
-        }
-    }
+    NSTimeInterval prog = [bridge effectiveProgressDuration];
     CGFloat ratio = (dur > 0.0) ? (CGFloat)fmax(0.0, fmin(1.0, prog / dur)) : 0.0;
     self.scrubber.value = ratio;
     self.elapsedLabel.text = KyoSCFormatDuration(prog);
@@ -1316,16 +1290,10 @@ static const NSTimeInterval kLyricsOut = 0.16;
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.impactHaptic impactOccurred];
     BOOL nextPlaying = ![self effectiveIsPlaying];
-    self.playTapTrustPlaying = nextPlaying;
-    self.playTapTrustUntil = CACurrentMediaTime() + 1.2;
+    [[KyoSCPlaybackBridge shared] setPlaying:nextPlaying];
     [self updatePlaySymbol:nextPlaying animated:YES];
     [self updateArtworkScaleForPlaying:nextPlaying animated:YES];
     [self updateFlowMotion];
-    [[KyoSCPlaybackBridge shared] togglePlayPause];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf updateProgressUI];
-    });
 }
 
 - (void)handleNextTapped:(UIButton *)sender {
@@ -1355,30 +1323,15 @@ static const NSTimeInterval kLyricsOut = 0.16;
 - (void)handleShuffleTapped:(UIButton *)sender {
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.selectionHaptic selectionChanged];
-    BOOL nextShuffled = ![[KyoSCPlaybackBridge shared] isShuffled];
-    self.shuffleTapTrustValue = nextShuffled;
-    self.shuffleTapTrustUntil = CACurrentMediaTime() + 1.2;
     [[KyoSCPlaybackBridge shared] toggleShuffle];
     [self updateUtilityState];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf updateUtilityState];
-    });
 }
 
 - (void)handleRepeatTapped:(UIButton *)sender {
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.selectionHaptic selectionChanged];
-    self.repeatBeforeTap = [[KyoSCPlaybackBridge shared] repeatMode];
-    self.repeatTapTrustUntil = CACurrentMediaTime() + 1.2;
     [[KyoSCPlaybackBridge shared] toggleRepeatMode];
     [self updateUtilityState];
-    __weak typeof(self) weakSelf = self;
-    for (NSNumber *delay in @[@0.25, @1.25]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf updateUtilityState];
-        });
-    }
 }
 
 - (void)handleArtistDown:(UIButton *)sender {
@@ -1450,8 +1403,6 @@ static const NSTimeInterval kLyricsOut = 0.16;
     NSTimeInterval dur = [[KyoSCPlaybackBridge shared] playableDuration];
     if (dur > 0.0) {
         NSTimeInterval target = dur * sender.value;
-        self.seekTrustTarget = target;
-        self.seekTrustUntil = CACurrentMediaTime() + 1.0;
         [[KyoSCPlaybackBridge shared] seekToTime:target];
         self.elapsedLabel.text = KyoSCFormatDuration(target);
         self.remainingLabel.text = [NSString stringWithFormat:@"-%@", KyoSCFormatDuration(MAX(0.0, dur - target))];

@@ -129,6 +129,24 @@
 - (BOOL)shouldUpsellForTrack:(id)track;
 - (BOOL)shouldUpsellGoLite;
 - (BOOL)shouldUpsellCreator;
+- (BOOL)isEligibleForTrial;
+- (NSString *)navBarUpsellTitle;
+@end
+
+@interface _TtC10SoundCloud14UpsellLauncher : NSObject
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion;
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated context:(NSInteger)context completion:(void (^)(void))completion;
+@end
+
+@interface _TtC10SoundCloud22UpsellDeeplinkLauncher : NSObject
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion;
+@end
+
+@interface _TtC10SoundCloud26GoOnboardingViewController : UIViewController
+@end
+
+@interface SubscriptionOnboardingPresenter : NSObject
+- (void)presentViewWithIsShinyOnboardingActive:(BOOL)active;
 @end
 
 static void KyoSCCollapsePlayerBanner(TrackPlayerViewController *controller) {
@@ -792,6 +810,90 @@ static void KyoSCRemapSCKeychainGroup(id keychain) {
     return NO;
 }
 
+- (BOOL)isEligibleForTrial {
+    return NO;
+}
+
+- (NSString *)navBarUpsellTitle {
+    return nil;
+}
+
+%end
+%end
+
+%group UpsellLauncherHooks
+%hook _TtC10SoundCloud14UpsellLauncher
+
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked UpsellLauncher launch");
+    if (completion) completion();
+}
+
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated context:(NSInteger)context completion:(void (^)(void))completion {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked UpsellLauncher launch (context=%ld)", (long)context);
+    if (completion) completion();
+}
+
+%end
+%end
+
+%group UpsellDeeplinkLauncherHooks
+%hook _TtC10SoundCloud22UpsellDeeplinkLauncher
+
+- (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked UpsellDeeplinkLauncher launch");
+    if (completion) completion();
+}
+
+%end
+%end
+
+%group GoOnboardingHooks
+%hook _TtC10SoundCloud26GoOnboardingViewController
+
+- (void)viewDidLoad {
+    %orig;
+    self.view.hidden = YES;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    os_log(OS_LOG_DEFAULT, "KyoSC dismissing GoOnboardingViewController");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self dismissViewControllerAnimated:NO completion:nil];
+    });
+}
+
+%end
+%end
+
+%group SubscriptionOnboardingHooks
+%hook SubscriptionOnboardingPresenter
+
+- (void)presentViewWithIsShinyOnboardingActive:(BOOL)active {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked SubscriptionOnboardingPresenter");
+}
+
+%end
+%end
+
+%group UpsellHostingDismissHooks
+%hook UIViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    const char *cname = class_getName(object_getClass(self));
+    if (cname && strstr(cname, "UpsellViewHostingController") != NULL) {
+        os_log(OS_LOG_DEFAULT, "KyoSC dismissing %{public}s", cname);
+        self.view.hidden = YES;
+        if (self.presentingViewController) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self dismissViewControllerAnimated:NO completion:nil];
+            });
+        }
+    }
+}
+
 %end
 %end
 
@@ -824,6 +926,14 @@ void KyoSCInitFeatureHooks(void) {
     if (objc_getClass("_TtC18SCStreamFoundation14UpsellInjector")) { %init(UpsellInjectorHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: _TtC18SCStreamFoundation14UpsellInjector"); missing++; }
     if (objc_getClass("UpsellFrequencyManager")) { %init(UpsellFrequencyHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: UpsellFrequencyManager"); missing++; }
     if (objc_getClass("_TtC10SoundCloud13UpsellManager")) { %init(UpsellManagerHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: _TtC10SoundCloud13UpsellManager"); missing++; }
+    if (objc_getClass("_TtC10SoundCloud14UpsellLauncher")) { %init(UpsellLauncherHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: _TtC10SoundCloud14UpsellLauncher"); missing++; }
+    if (objc_getClass("_TtC10SoundCloud22UpsellDeeplinkLauncher")) { %init(UpsellDeeplinkLauncherHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: _TtC10SoundCloud22UpsellDeeplinkLauncher"); missing++; }
+    if (objc_getClass("_TtC10SoundCloud26GoOnboardingViewController")) { %init(GoOnboardingHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: _TtC10SoundCloud26GoOnboardingViewController"); missing++; }
+    if (objc_getClass("SubscriptionOnboardingPresenter")) { %init(SubscriptionOnboardingHooks); installed++; } else { os_log(OS_LOG_DEFAULT, "KyoSC missing class: SubscriptionOnboardingPresenter"); missing++; }
+    if (objc_getClass("UIViewController")) { %init(UpsellHostingDismissHooks); installed++; }
+
+    // Keep app-start subscription trial prompt in cooldown.
+    [[NSUserDefaults standardUserDefaults] setObject:[NSDate date] forKey:@"AppStartUpsellLastSeenDateKey"];
 
     os_log(OS_LOG_DEFAULT, "KyoSC hooks initialized (installed=%{public}lu, missing=%{public}lu)", (unsigned long)installed, (unsigned long)missing);
 }

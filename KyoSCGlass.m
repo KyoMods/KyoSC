@@ -740,7 +740,40 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
 
 #pragma mark - KyoSCPlaybackBridge
 
-@implementation KyoSCPlaybackBridge
+NSNotificationName const KyoSCPlaybackStateDidChangeNotification = @"kyosc.playback.stateDidChange";
+
+@interface KyoSCNativePlayerAPI : NSObject
+- (BOOL)isPlaying;
+@end
+
+static NSInteger KyoSCNextRepeatMode(NSInteger current) {
+    // Verified from PlaybackService.toggleRepeatMode (0x39d20):
+    // 0 (off) -> 2 (all) -> 1 (one) -> 0 (off).
+    if (current == 0) return 2;
+    if (current == 2) return 1;
+    return 0;
+}
+
+@implementation KyoSCPlaybackBridge {
+    __weak id _nativePlayer;
+    NSInteger _lastTransitionState;
+    NSUInteger _lastTransitionReason;
+    BOOL _hasTransitionState;
+
+    NSTimeInterval _liveProgress;
+    CFTimeInterval _liveProgressAt;
+    BOOL _hasLiveProgress;
+
+    BOOL _playIntent;
+    CFTimeInterval _playIntentUntil;
+    BOOL _shuffleIntent;
+    CFTimeInterval _shuffleIntentUntil;
+    NSInteger _repeatIntent;
+    CFTimeInterval _repeatIntentUntil;
+    NSTimeInterval _seekIntent;
+    CFTimeInterval _seekIntentUntil;
+    NSString *_lastObservedTrackKey;
+}
 
 + (instancetype)shared {
     static KyoSCPlaybackBridge *bridge = nil;
@@ -749,6 +782,119 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
         bridge = [[KyoSCPlaybackBridge alloc] init];
     });
     return bridge;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lastTransitionState = -1;
+        _repeatIntent = -1;
+    }
+    return self;
+}
+
+- (void)postStateChanged {
+    if ([NSThread isMainThread]) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:KyoSCPlaybackStateDidChangeNotification object:self];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:KyoSCPlaybackStateDidChangeNotification object:self];
+        });
+    }
+}
+
+- (void)registerNativePlayer:(nullable id)nativePlayer {
+    if (!nativePlayer) return;
+    _nativePlayer = nativePlayer;
+}
+
+- (void)noteTransitionState:(NSInteger)state reason:(NSUInteger)reason item:(nullable id)item {
+    void (^apply)(void) = ^{
+        self->_lastTransitionState = state;
+        self->_lastTransitionReason = reason;
+        self->_hasTransitionState = YES;
+        // Keep brief intent window only while SoundCloud/NativeFader completes the command.
+        if (state == 1 && self->_playIntent) {
+            self->_playIntentUntil = 0.0;
+        } else if ((state == 2 || state == 0 || state == 4) && !self->_playIntent) {
+            self->_playIntentUntil = 0.0;
+        }
+        os_log(OS_LOG_DEFAULT, "KyoSC Transition: state=%{public}ld reason=%{public}lu native=%{public}d",
+               (long)state, (unsigned long)reason, [self rawNativeIsPlaying]);
+        [self postStateChanged];
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)noteProgressDuration:(NSTimeInterval)duration {
+    if (!isfinite(duration) || duration < 0.0) return;
+    void (^apply)(void) = ^{
+        self->_liveProgress = duration;
+        self->_liveProgressAt = CACurrentMediaTime();
+        self->_hasLiveProgress = YES;
+        if (self->_seekIntentUntil > 0.0 && fabs(duration - self->_seekIntent) < 1.5) {
+            self->_seekIntentUntil = 0.0;
+        }
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)noteExternalPlayCommand:(BOOL)playing {
+    void (^apply)(void) = ^{
+        CFTimeInterval now = CACurrentMediaTime();
+        BOOL alreadySame = (now < self->_playIntentUntil && self->_playIntent == playing);
+        self->_playIntent = playing;
+        self->_playIntentUntil = now + 0.65;
+        if (!alreadySame) {
+            [self postStateChanged];
+        }
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)noteRepeatModeChanged:(NSInteger)mode {
+    void (^apply)(void) = ^{
+        if (self->_repeatIntentUntil > 0.0 && mode == self->_repeatIntent) {
+            self->_repeatIntentUntil = 0.0;
+        } else if (self->_repeatIntentUntil <= CACurrentMediaTime()) {
+            self->_repeatIntentUntil = 0.0;
+        }
+        os_log(OS_LOG_DEFAULT, "KyoSC RepeatMode: %{public}ld", (long)mode);
+        [self postStateChanged];
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)noteShuffledChanged:(BOOL)shuffled {
+    void (^apply)(void) = ^{
+        if (self->_shuffleIntentUntil > 0.0 && shuffled == self->_shuffleIntent) {
+            self->_shuffleIntentUntil = 0.0;
+        }
+        os_log(OS_LOG_DEFAULT, "KyoSC Shuffled: %{public}d", shuffled);
+        [self postStateChanged];
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)clearTransientIntentsForTrackChange {
+    _playIntentUntil = 0.0;
+    _seekIntentUntil = 0.0;
+    _hasLiveProgress = NO;
+    _liveProgress = 0.0;
+    _liveProgressAt = 0.0;
+}
+
+- (int)rawNativeIsPlaying {
+    id np = _nativePlayer;
+    if (np && [np respondsToSelector:@selector(isPlaying)]) {
+        return [(KyoSCNativePlayerAPI *)np isPlaying] ? 1 : 0;
+    }
+    return -1;
 }
 
 - (nullable id)playbackService {
@@ -776,11 +922,26 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
     id item = [self currentItem];
     if (!service || !item) return NO;
 
-    // IMPORTANT: Do NOT access -[PlaybackService playerLayer] here!
-    // Accessing SoundCloud's AVPlayerLayer repeatedly (especially during 120Hz karaoke ticks)
-    // races with MediaToolbox's figlayersync_setLayerArrays background queue and crashes in
-    // -[CALayer superlayer] (AVPlayerLayerIntermediateLayer).
-    // Read MPNowPlayingInfoCenter playback rate + SoundCloud's currentPlayState instead.
+    // Reset stale intents automatically if track changed externally.
+    NSString *tk = [self currentTrackKey];
+    if (tk.length > 0 && ![tk isEqualToString:_lastObservedTrackKey]) {
+        _lastObservedTrackKey = [tk copy];
+        [self clearTransientIntentsForTrackChange];
+    }
+
+    // IMPORTANT: Never call -[PlaybackService playerLayer] here (races with MediaToolbox
+    // figlayersync_setLayerArrays on 120Hz loop).
+    // NativeQueuePlayer.isPlaying directly reads self._avPlayer.rate > 0.0 (verified at 0x80d1c).
+    int native = [NSThread isMainThread] ? [self rawNativeIsPlaying] : -1;
+
+    NSInteger scState = -1;
+    if ([service respondsToSelector:@selector(currentPlayState)]) {
+        scState = [service currentPlayState];
+    }
+    // currentPlayState reads NativeQueuePlayer.currentPlayStateTransition.state directly,
+    // which updates before delegate.playerDidTransitionToState: runs.
+    NSInteger state = (scState >= 0) ? scState : (_hasTransitionState ? _lastTransitionState : -1);
+
     double mpRate = -1.0;
     NSDictionary *info = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
     id rateObj = info[MPNowPlayingInfoPropertyPlaybackRate];
@@ -788,41 +949,85 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
         mpRate = [rateObj doubleValue];
     }
 
-    NSInteger playState = -1;
-    if ([service respondsToSelector:@selector(currentPlayState)]) {
-        playState = [service currentPlayState];
-    }
-
     BOOL result = NO;
-    if (playState == 2) {
+    if (native >= 0) {
+        if (native == 1) {
+            result = YES;
+        } else if (state == 3 && _playIntentUntil > CACurrentMediaTime()) {
+            result = _playIntent;
+        } else if (state == 3 && mpRate > 0.01) {
+            result = YES;
+        } else {
+            // avPlayer.rate == 0: trust SoundCloud only if actively playing/buffering AND rate isn't stale?
+            // Actually if avPlayer.rate == 0 while state == 1 (e.g. AirPlay startup or buffering),
+            // wait: during AirPlay/route switch avPlayer.rate can be 0 briefly while SoundCloud state == 1.
+            result = (state == 1) && (mpRate < 0.0 || mpRate > 0.01);
+        }
+    } else if (state == 1) {
+        result = YES;
+    } else if (state == 2 || state == 0 || state == 4) {
         result = NO;
     } else if (mpRate >= 0.0) {
         result = (mpRate > 0.01);
     } else {
-        result = (playState > 0);
+        result = (scState == 1);
     }
 
     static NSInteger sLastState = -99;
+    static NSInteger sLastScState = -99;
+    static int sLastNative = -9;
     static NSInteger sLastResult = -1;
     static NSInteger sLastMp = -99;
     NSInteger mpInt = (NSInteger)llround(mpRate * 100.0);
-    if (playState != sLastState || (NSInteger)result != sLastResult || mpInt != sLastMp) {
-        sLastState = playState;
+    if (state != sLastState || scState != sLastScState || native != sLastNative || (NSInteger)result != sLastResult || mpInt != sLastMp) {
+        sLastState = state;
+        sLastScState = scState;
+        sLastNative = native;
         sLastResult = (NSInteger)result;
         sLastMp = mpInt;
-        os_log(OS_LOG_DEFAULT, "KyoSC PlayState: result=%{public}d mpRate=%.2f scState=%{public}ld",
-               result, mpRate, (long)playState);
+        os_log(OS_LOG_DEFAULT, "KyoSC PlayState: result=%{public}d native=%{public}d state=%{public}ld scState=%{public}ld mpRate=%.2f",
+               result, native, (long)state, (long)scState, mpRate);
     }
     return result;
+}
+
+- (BOOL)effectiveIsPlaying {
+    BOOL actual = [self isPlaying];
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now < _playIntentUntil) {
+        if (actual == _playIntent) {
+            _playIntentUntil = 0.0;
+            return actual;
+        }
+        return _playIntent;
+    }
+    return actual;
 }
 
 - (NSTimeInterval)progressDuration {
     id service = [self playbackService];
     if (service && [service respondsToSelector:@selector(progressDuration)]) {
         double v = [service progressDuration];
-        return isfinite(v) && v >= 0.0 ? v : 0.0;
+        if (isfinite(v) && v >= 0.0) {
+            return v;
+        }
+    }
+    if (_hasLiveProgress && isfinite(_liveProgress) && _liveProgress >= 0.0) {
+        return _liveProgress;
     }
     return 0.0;
+}
+
+- (NSTimeInterval)effectiveProgressDuration {
+    NSTimeInterval prog = [self progressDuration];
+    if (CACurrentMediaTime() < _seekIntentUntil) {
+        if (fabs(prog - _seekIntent) < 1.5) {
+            _seekIntentUntil = 0.0;
+        } else {
+            return _seekIntent;
+        }
+    }
+    return prog;
 }
 
 - (NSTimeInterval)playableDuration {
@@ -868,12 +1073,36 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
     return NO;
 }
 
+- (BOOL)effectiveShuffled {
+    BOOL actual = [self isShuffled];
+    if (CACurrentMediaTime() < _shuffleIntentUntil) {
+        if (actual == _shuffleIntent) {
+            _shuffleIntentUntil = 0.0;
+            return actual;
+        }
+        return _shuffleIntent;
+    }
+    return actual;
+}
+
 - (NSInteger)repeatMode {
     id service = [self playbackService];
     if (service && [service respondsToSelector:@selector(repeatMode)]) {
         return [service repeatMode];
     }
     return 0;
+}
+
+- (NSInteger)effectiveRepeatMode {
+    NSInteger actual = [self repeatMode];
+    if (CACurrentMediaTime() < _repeatIntentUntil) {
+        if (actual == _repeatIntent) {
+            _repeatIntentUntil = 0.0;
+            return actual;
+        }
+        return _repeatIntent;
+    }
+    return actual;
 }
 
 - (NSString *)currentTrackKey {
@@ -976,20 +1205,29 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
     return result;
 }
 
-- (void)togglePlayPause {
+- (void)setPlaying:(BOOL)playing {
     KyoSCPlaybackServiceAPI *service = (KyoSCPlaybackServiceAPI *)[self playbackService];
     if (!service) return;
-    if ([self isPlaying]) {
-        if ([service respondsToSelector:@selector(pause)]) [service pause];
-    } else {
+    _playIntent = playing;
+    _playIntentUntil = CACurrentMediaTime() + 0.65;
+    [self postStateChanged];
+    if (playing) {
         if ([service respondsToSelector:@selector(play)]) [service play];
+    } else {
+        if ([service respondsToSelector:@selector(pause)]) [service pause];
     }
+}
+
+- (void)togglePlayPause {
+    [self setPlaying:![self effectiveIsPlaying]];
 }
 
 - (void)playNext {
     KyoSCPlaybackServiceAPI *service = (KyoSCPlaybackServiceAPI *)[self playbackService];
     if (service && [service respondsToSelector:@selector(moveToNextItemWithInteraction:)]) {
+        [self clearTransientIntentsForTrackChange];
         [service moveToNextItemWithInteraction:0];
+        [self postStateChanged];
     }
 }
 
@@ -997,11 +1235,13 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
     KyoSCPlaybackServiceAPI *service = (KyoSCPlaybackServiceAPI *)[self playbackService];
     if (!service) return;
     if ([self progressDuration] > 3.0 && [service respondsToSelector:@selector(seekToTime:)]) {
-        [service seekToTime:0.0];
+        [self seekToTime:0.0];
         return;
     }
     if ([service respondsToSelector:@selector(moveToPreviousItemWithInteraction:)]) {
+        [self clearTransientIntentsForTrackChange];
         [service moveToPreviousItemWithInteraction:0];
+        [self postStateChanged];
     }
 }
 
@@ -1010,17 +1250,24 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
     if (!service) return;
     NSTimeInterval dur = [self playableDuration];
     double clamped = fmax(0.0, dur > 0.0 ? fmin(seconds, dur) : seconds);
+    _seekIntent = clamped;
+    _seekIntentUntil = CACurrentMediaTime() + 1.2;
     os_log(OS_LOG_DEFAULT, "KyoSC seekToTime: target=%.2f dur=%.2f hasSel=%{public}d",
            clamped, dur, [service respondsToSelector:@selector(seekToTime:)]);
     if ([service respondsToSelector:@selector(seekToTime:)]) {
         [service seekToTime:clamped];
     }
+    [self postStateChanged];
 }
 
 - (void)toggleShuffle {
     id service = [self playbackService];
     if (!service) return;
-    if ([self isShuffled]) {
+    BOOL next = ![self effectiveShuffled];
+    _shuffleIntent = next;
+    _shuffleIntentUntil = CACurrentMediaTime() + 1.2;
+    [self postStateChanged];
+    if (!next) {
         if ([service respondsToSelector:@selector(unshuffle)]) [service unshuffle];
     } else {
         if ([service respondsToSelector:@selector(shuffleWithForce:)]) [service shuffleWithForce:YES];
@@ -1029,9 +1276,12 @@ static UIColor *KyoSCFlowColorForLinear(const CGFloat linear[3], CGFloat ceiling
 
 - (void)toggleRepeatMode {
     id service = [self playbackService];
-    if (service && [service respondsToSelector:@selector(toggleRepeatMode)]) {
-        [service toggleRepeatMode];
-    }
+    if (!service || ![service respondsToSelector:@selector(toggleRepeatMode)]) return;
+    NSInteger next = KyoSCNextRepeatMode([self effectiveRepeatMode]);
+    _repeatIntent = next;
+    _repeatIntentUntil = CACurrentMediaTime() + 1.2;
+    [self postStateChanged];
+    [service toggleRepeatMode];
 }
 
 - (nullable NSString *)itemChangedNotificationName {

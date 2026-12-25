@@ -1141,6 +1141,8 @@ typedef struct {
 - (void)restyle {
     _crediting = KyoSCLyricsCreditEnabled();
     _sweepsEstimates = KyoSCLyricsSimulateWordsEnabled();
+    os_log(OS_LOG_DEFAULT, "KyoSC Lyrics restyle: credit=%{public}d simulateWords=%{public}d timing=%{public}lu",
+           _crediting, _sweepsEstimates, (unsigned long)KyoSCKaraokeLinesTiming(_lines));
     [self creditTo:_crediting ? KyoSCLyricsCreditFor(_track) : nil];
     [self offerExtras];
     if (!_lines || !_tops || _builtWidth <= 0) return;
@@ -1427,7 +1429,7 @@ typedef struct {
         return;
     }
 
-    BOOL isPlaying = [[KyoSCPlaybackBridge shared] isPlaying];
+    BOOL isPlaying = [[KyoSCPlaybackBridge shared] effectiveIsPlaying];
     double now = [self clockMsWithPlaying:isPlaying];
     NSInteger sung[kMostSung], focus, openBreak;
     NSUInteger count = [self sungAt:now into:sung focus:&focus openBreak:&openBreak];
