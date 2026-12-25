@@ -215,6 +215,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, strong) UIButton *artistButton;
 @property (nonatomic, strong) UIImageView *explicitBadgeView;
 @property (nonatomic, strong) UILabel *artistLabel;
+@property (nonatomic, strong) UIButton *likeButton;
 @property (nonatomic, strong) KyoSCGlassScrubber *scrubber;
 @property (nonatomic, strong) UILabel *elapsedLabel;
 @property (nonatomic, strong) UILabel *remainingLabel;
@@ -243,6 +244,9 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, assign) BOOL isTransitioning;
 @property (nonatomic, assign) BOOL hasAnimatedArtworkScale;
 @property (nonatomic, assign) BOOL currentArtworkPlayingState;
+@property (nonatomic, assign) BOOL currentLikedState;
+@property (nonatomic, assign) BOOL registeredItemObserver;
+@property (nonatomic, assign) CGFloat lyricsLikeShiftY;
 @property (nonatomic, copy) NSString *currentPlaySymbol;
 @end
 
@@ -309,10 +313,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
     [self refreshNowPlaying:NO];
 
-    NSString *noteName = [[KyoSCPlaybackBridge shared] itemChangedNotificationName];
-    if (noteName.length > 0) {
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleTrackChanged:) name:noteName object:nil];
-    }
+    [self ensureItemChangedObserver];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleLyricsUpdated:) name:KyoSCLyricsDidUpdateNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackStateChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -420,6 +421,18 @@ static const NSTimeInterval kLyricsOut = 0.16;
     _artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _artistLabel.userInteractionEnabled = NO;
     [_artistButton addSubview:_artistLabel];
+
+    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightMedium];
+    _likeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _likeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _likeButton.layer.cornerRadius = 18.0;
+    _likeButton.layer.cornerCurve = kCACornerCurveContinuous;
+    _likeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+    [_likeButton setImage:[[UIImage systemImageNamed:@"heart" withConfiguration:likeCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    [_likeButton addTarget:self action:@selector(handleButtonDown:) forControlEvents:UIControlEventTouchDown];
+    [_likeButton addTarget:self action:@selector(handleButtonCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [_likeButton addTarget:self action:@selector(handleLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [_contentView addSubview:_likeButton];
 
     _scrubber = [[KyoSCGlassScrubber alloc] init];
     _scrubber.exclusiveTouch = YES;
@@ -610,8 +623,23 @@ static const NSTimeInterval kLyricsOut = 0.16;
     return [[KyoSCPlaybackBridge shared] effectiveIsPlaying];
 }
 
+- (void)ensureItemChangedObserver {
+    if (self.registeredItemObserver) return;
+    NSString *noteName = [[KyoSCPlaybackBridge shared] itemChangedNotificationName];
+    if (noteName.length > 0) {
+        self.registeredItemObserver = YES;
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleTrackChanged:) name:noteName object:nil];
+    }
+}
+
 - (void)handlePlaybackStateChanged:(NSNotification *)note {
     if (!self.viewIfLoaded) return;
+    NSString *tk = [[KyoSCPlaybackBridge shared] currentTrackKey];
+    if (tk.length > 0 && ![tk isEqualToString:self.currentTrackKey]) {
+        [self refreshNowPlaying:YES];
+        return;
+    }
+    [self updateLikeButtonState:[[KyoSCPlaybackBridge shared] effectiveIsLiked] animated:YES];
     [self updateUtilityState];
     [self updateProgressUI];
     [self updateFlowMotion];
@@ -807,21 +835,26 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.elapsedLabel.frame = CGRectMake(padX, timeY, 76.0, 15.0);
     self.remainingLabel.frame = CGRectMake(w - padX - 76.0, timeY, 76.0, 15.0);
 
-    // Title & tappable artist row (optional Chroma "E" explicit badge before artist, no arrow).
+    // Title, tappable artist row, and trailing Like circle button (Chroma/Apple Music placement).
     CGFloat infoY = scrubCenterY - 70.0;
-    self.baseTitleFrame = CGRectMake(padX, infoY, contentW, 26.0);
-    self.baseArtistFrame = CGRectMake(padX, infoY + 24.0, contentW, 28.0);
-    self.titleLabel.bounds = CGRectMake(0.0, 0.0, contentW, 26.0);
+    CGFloat likeSide = 36.0;
+    CGFloat infoTextW = MAX(0.0, contentW - likeSide - 12.0);
+    self.baseTitleFrame = CGRectMake(padX, infoY, infoTextW, 26.0);
+    self.baseArtistFrame = CGRectMake(padX, infoY + 24.0, infoTextW, 28.0);
+    self.titleLabel.bounds = CGRectMake(0.0, 0.0, infoTextW, 26.0);
     self.titleLabel.center = CGPointMake(CGRectGetMidX(self.baseTitleFrame), CGRectGetMidY(self.baseTitleFrame));
-    self.artistButton.bounds = CGRectMake(0.0, 0.0, contentW, 28.0);
+    self.artistButton.bounds = CGRectMake(0.0, 0.0, infoTextW, 28.0);
     self.artistButton.center = CGPointMake(CGRectGetMidX(self.baseArtistFrame), CGRectGetMidY(self.baseArtistFrame));
+    self.likeButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
+    self.likeButton.center = CGPointMake(w - padX - likeSide * 0.5, infoY + 26.0);
+    self.likeButton.layer.cornerRadius = likeSide * 0.5;
     BOOL showExplicit = !self.explicitBadgeView.hidden;
     CGFloat artistX = 0.0;
     if (showExplicit) {
         self.explicitBadgeView.frame = CGRectMake(0.0, 7.0, 14.0, 14.0);
         artistX = 19.0;
     }
-    CGFloat maxArtistW = MAX(0.0, contentW - artistX);
+    CGFloat maxArtistW = MAX(0.0, infoTextW - artistX);
     CGSize artistFit = [self.artistLabel sizeThatFits:CGSizeMake(maxArtistW, 20.0)];
     self.artistLabel.frame = CGRectMake(artistX, 4.0, MIN(maxArtistW, artistFit.width), 20.0);
 
@@ -844,6 +877,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
     CGFloat baseRowCenterY = infoY + 26.0;
     self.lyricsTitleShiftX = kLyricsThumbSide + kLyricsThumbGap;
     self.lyricsTitleShiftY = round(CGRectGetMidY(self.compactThumbFrame) - baseRowCenterY);
+    self.lyricsLikeShiftY = self.lyricsTitleShiftY;
     CGFloat stageTop = CGRectGetMaxY(self.compactThumbFrame) + kLyricsTop;
     CGFloat stageH = MAX(120.0, CGRectGetMinY(self.scrubber.frame) - kLyricsBottom - stageTop);
     self.lyricsStageFrame = CGRectMake(0.0, stageTop, w, stageH);
@@ -892,7 +926,33 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.playGlyphView.image = image;
 }
 
+- (UIImage *)placeholderArtworkImage {
+    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:72.0 weight:UIImageSymbolWeightLight];
+    return [UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg];
+}
+
+- (void)updateLikeButtonState:(BOOL)liked animated:(BOOL)animated {
+    if (self.currentLikedState == liked && animated) return;
+    self.currentLikedState = liked;
+    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightMedium];
+    NSString *sym = liked ? @"heart.fill" : @"heart";
+    UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:likeCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    [self.likeButton setImage:img forState:UIControlStateNormal];
+    self.likeButton.tintColor = liked ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.90];
+    self.likeButton.backgroundColor = liked
+        ? [KyoSCAccentColor() colorWithAlphaComponent:0.20]
+        : [UIColor colorWithWhite:1.0 alpha:0.14];
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        CGAffineTransform base = self.lyricsOpen ? CGAffineTransformMakeTranslation(0.0, self.lyricsLikeShiftY) : CGAffineTransformIdentity;
+        self.likeButton.transform = CGAffineTransformScale(base, 0.78, 0.78);
+        KyoSCSpringAnimate(0.58, 0.34, ^{
+            self.likeButton.transform = base;
+        }, nil);
+    }
+}
+
 - (void)refreshNowPlaying:(BOOL)animated {
+    [self ensureItemChangedObserver];
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
     id item = [bridge currentItem];
 
@@ -931,6 +991,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
     [self updateArtworkScaleForPlaying:playing animated:(animated || self.hasAnimatedArtworkScale)];
     self.hasAnimatedArtworkScale = YES;
 
+    [self updateLikeButtonState:[bridge effectiveIsLiked] animated:animated && !trackChanged];
     [self updateUtilityState];
     [self updateLyricsButtonStateAnimated:animated];
     [self updateProgressUI];
@@ -940,11 +1001,25 @@ static const NSTimeInterval kLyricsOut = 0.16;
     }
 
     NSURL *artURL = [[KyoSCArtworkLoader sharedLoader] artworkURLForItem:item];
+    if (trackChanged) {
+        // Never keep the previous track's artwork on screen after track changes.
+        self.currentArtworkURL = nil;
+        UIImage *cached = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedImageForURL:artURL] : nil;
+        KyoSCArtworkPalette *cachedPalette = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedPaletteForURL:artURL] : nil;
+        if (cached) {
+            self.artworkImageView.image = cached;
+            [self applyFlowPalette:cachedPalette animated:animated];
+        } else {
+            self.artworkImageView.image = [self placeholderArtworkImage];
+        }
+    }
     if (artURL && ![artURL isEqual:self.currentArtworkURL]) {
         self.currentArtworkURL = artURL;
+        NSString *expectedTrackKey = [trackKey copy];
         __weak typeof(self) weakSelf = self;
         [[KyoSCArtworkLoader sharedLoader] loadImageForURL:artURL completion:^(UIImage *image, KyoSCArtworkPalette *palette) {
-            if (![artURL isEqual:weakSelf.currentArtworkURL]) return;
+            if (![artURL isEqual:weakSelf.currentArtworkURL] ||
+                (expectedTrackKey.length > 0 && ![expectedTrackKey isEqualToString:weakSelf.currentTrackKey])) return;
             [weakSelf applyFlowPalette:palette animated:YES];
             if (image) {
                 [UIView transitionWithView:weakSelf.artworkImageView
@@ -1034,6 +1109,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
         CGAffineTransform titleTx = CGAffineTransformMakeTranslation(round(self.lyricsTitleShiftX), round(self.lyricsTitleShiftY));
         self.titleLabel.transform = titleTx;
         self.artistButton.transform = titleTx;
+        self.likeButton.transform = CGAffineTransformMakeTranslation(0.0, round(self.lyricsLikeShiftY));
         CGFloat compactMaxW = MAX(0.0, self.baseTitleFrame.size.width - self.lyricsTitleShiftX);
         [self applyTitleClipMaskForView:self.titleLabel maxWidth:compactMaxW];
         [self applyTitleClipMaskForView:self.artistButton maxWidth:compactMaxW];
@@ -1050,6 +1126,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
         self.titleLabel.transform = CGAffineTransformIdentity;
         self.artistButton.transform = CGAffineTransformIdentity;
+        self.likeButton.transform = CGAffineTransformIdentity;
         self.titleLabel.layer.mask = nil;
         self.artistButton.layer.mask = nil;
         self.contextLabel.alpha = 1.0;
@@ -1261,6 +1338,11 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)updateProgressUI {
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
+    NSString *liveKey = [bridge currentTrackKey];
+    if (liveKey.length > 0 && ![liveKey isEqualToString:self.currentTrackKey]) {
+        [self refreshNowPlaying:YES];
+        return;
+    }
     BOOL playing = [self effectiveIsPlaying];
     [self updateArtworkScaleForPlaying:playing animated:YES];
     [self updatePlaySymbol:playing animated:YES];
@@ -1281,6 +1363,13 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)handleButtonDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.88); }
 - (void)handleButtonCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
+
+- (void)handleLikeTapped:(UIButton *)sender {
+    KyoSCApplyPressScale(sender, NO, 1.0);
+    [self.impactHaptic impactOccurred];
+    [[KyoSCPlaybackBridge shared] toggleLike];
+    [self updateLikeButtonState:[[KyoSCPlaybackBridge shared] effectiveIsLiked] animated:YES];
+}
 
 - (void)handleCloseTapped:(id)sender {
     [self dismissPlayerWithVelocity:0.0 completion:nil];

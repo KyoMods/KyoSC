@@ -65,6 +65,9 @@ FOUNDATION_EXPORT NSNotificationName const KyoSCPlaybackStateDidChangeNotificati
 - (NSString *)currentArtist;
 - (nullable NSString *)currentAlbum;
 - (BOOL)isCurrentTrackExplicit;
+- (BOOL)isCurrentTrackLiked;
+- (BOOL)effectiveIsLiked;
+- (void)toggleLike;
 - (void)setPlaying:(BOOL)playing;
 - (void)togglePlayPause;
 - (void)playNext;
@@ -82,6 +85,10 @@ FOUNDATION_EXPORT NSNotificationName const KyoSCPlaybackStateDidChangeNotificati
 - (void)noteExternalPlayCommand:(BOOL)playing;
 - (void)noteRepeatModeChanged:(NSInteger)mode;
 - (void)noteShuffledChanged:(BOOL)shuffled;
+- (void)registerMiniplayerPageVC:(nullable id)pageVC;
+- (void)registerMiniplayerItemVC:(nullable id)itemVC;
+- (void)noteLikedState:(BOOL)liked forTrackKey:(nullable NSString *)trackKey;
+- (void)noteMiniplayerLikeTapped:(nullable id)itemVC;
 - (void)clearTransientIntentsForTrackChange;
 @end
 

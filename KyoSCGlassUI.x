@@ -29,6 +29,11 @@
 @end
 
 @interface _TtC11SCPlayerKit31NewMiniplayerItemViewController : UIViewController
+- (void)didPressLikeButton:(id)sender;
+@end
+
+@interface KyoSCTrackPlayerPresenterCompat : NSObject
+- (void)showLikedState:(BOOL)liked;
 @end
 
 @interface _TtC10SoundCloud24FullScreenPlayerLauncher : NSObject
@@ -449,14 +454,24 @@ static KyoSCGlassDockCoordinator *KyoSCGetCoordinator(_TtC10SoundCloud20RootTabB
 
 %group SCMiniPlayerExtraSuppressHooks
 %hook _TtC11SCPlayerKit31NewMiniplayerPageViewController
-- (void)viewDidLoad { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
-- (void)viewWillAppear:(BOOL)animated { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
-- (void)viewDidLayoutSubviews { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
+- (void)viewDidLoad { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerPageVC:self]; }
+- (void)viewWillAppear:(BOOL)animated { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerPageVC:self]; }
+- (void)viewDidLayoutSubviews { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerPageVC:self]; }
 %end
 %hook _TtC11SCPlayerKit31NewMiniplayerItemViewController
-- (void)viewDidLoad { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
-- (void)viewWillAppear:(BOOL)animated { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
-- (void)viewDidLayoutSubviews { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); }
+- (void)viewDidLoad { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerItemVC:self]; }
+- (void)viewWillAppear:(BOOL)animated { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerItemVC:self]; }
+- (void)viewDidLayoutSubviews { %orig; KyoSCSuppressNativeMiniPlayer(self.view, gKyoSCRootTabBar.viewIfLoaded); [[KyoSCPlaybackBridge shared] registerMiniplayerItemVC:self]; }
+- (void)didPressLikeButton:(id)sender { %orig; [[KyoSCPlaybackBridge shared] noteMiniplayerLikeTapped:self]; }
+%end
+%end
+
+%group SCTrackLikeSyncHooks
+%hook TrackPlayerPresenter
+- (void)showLikedState:(BOOL)liked {
+    %orig;
+    [[KyoSCPlaybackBridge shared] noteLikedState:liked forTrackKey:nil];
+}
 %end
 %end
 
@@ -563,5 +578,6 @@ void KyoSCInitGlassUI(void) {
     if (objc_getClass("_TtC10SoundCloud24FullScreenPlayerLauncher")) { %init(SCPlayerLauncherGlassHooks); installed++; }
     if (objc_getClass("_TtC8Playback15PlaybackService")) { %init(SCPlaybackSyncHooks); installed++; }
     if (objc_getClass("_TtC8Playback17NativeQueuePlayer")) { %init(SCNativePlayerSyncHooks); installed++; }
+    if (objc_getClass("TrackPlayerPresenter")) { %init(SCTrackLikeSyncHooks); installed++; }
     os_log(OS_LOG_DEFAULT, "KyoSC Glass UI initialized (installed=%{public}lu)", (unsigned long)installed);
 }

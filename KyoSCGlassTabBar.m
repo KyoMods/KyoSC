@@ -32,6 +32,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @property (nonatomic, strong) UIImageView *miniArtwork;
 @property (nonatomic, strong) UILabel *miniTitleLabel;
 @property (nonatomic, strong) UILabel *miniArtistLabel;
+@property (nonatomic, strong) UIButton *miniLikeButton;
 @property (nonatomic, strong) AVRoutePickerView *miniRoutePicker;
 @property (nonatomic, strong) UIButton *miniPlayButton;
 @property (nonatomic, strong) UIButton *miniNextButton;
@@ -44,8 +45,13 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *impactHaptic;
 @property (nonatomic, assign) CGFloat cachedTabBarHeight;
 @property (nonatomic, assign) BOOL loggedTabItems;
+@property (nonatomic, assign) BOOL registeredItemObserver;
+@property (nonatomic, copy) NSString *lastTrackKey;
 @property (nonatomic, copy) NSString *lastPrefetchedTrackKey;
 @property (nonatomic, copy) NSString *currentPlaySymbol;
+@property (nonatomic, assign) BOOL currentLikedState;
+@property (nonatomic, assign) NSInteger pendingSlideDirection; // +1 next (slide left), -1 prev (slide right)
+@property (nonatomic, assign) CFTimeInterval pendingSlideUntil;
 @end
 
 @implementation KyoSCGlassDockView
@@ -102,6 +108,11 @@ static const CGFloat kStockTabRowHeight = 49.0;
 
     _miniContentContainer = [[UIView alloc] init];
     _miniContentContainer.backgroundColor = [UIColor clearColor];
+    // Clip only the inner content container so sliding track changes stay inside the pill
+    // while _miniGlass keeps clipsToBounds = NO for native Liquid Glass refraction/rim.
+    _miniContentContainer.clipsToBounds = YES;
+    _miniContentContainer.layer.cornerRadius = kMiniHeight * 0.5;
+    _miniContentContainer.layer.cornerCurve = kCACornerCurveContinuous;
     [_miniPlayerView addSubview:_miniContentContainer];
 
     // Round artwork matching Apple Music's now-playing bar.
@@ -128,11 +139,20 @@ static const CGFloat kStockTabRowHeight = 49.0;
     _miniArtistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [_miniContentContainer addSubview:_miniArtistLabel];
 
+    UIImageSymbolConfiguration *heartCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.5 weight:UIImageSymbolWeightMedium];
+    _miniLikeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _miniLikeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.80];
+    [_miniLikeButton setImage:[[UIImage systemImageNamed:@"heart" withConfiguration:heartCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    [_miniLikeButton addTarget:self action:@selector(handleMiniLikeDown:) forControlEvents:UIControlEventTouchDown];
+    [_miniLikeButton addTarget:self action:@selector(handleMiniLikeCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [_miniLikeButton addTarget:self action:@selector(handleMiniLikeTap:) forControlEvents:UIControlEventTouchUpInside];
+    [_miniContentContainer addSubview:_miniLikeButton];
+
     _miniRoutePicker = [[AVRoutePickerView alloc] init];
     _miniRoutePicker.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
     _miniRoutePicker.activeTintColor = KyoSCAccentColor();
     _miniRoutePicker.prioritizesVideoDevices = NO;
-    _miniRoutePicker.transform = CGAffineTransformMakeScale(0.95, 0.95);
+    _miniRoutePicker.transform = CGAffineTransformMakeScale(0.90, 0.90);
     [_miniContentContainer addSubview:_miniRoutePicker];
 
     UIImageSymbolConfiguration *playCfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightRegular];
@@ -174,11 +194,18 @@ static const CGFloat kStockTabRowHeight = 49.0;
     return [[KyoSCPlaybackBridge shared] effectiveIsPlaying];
 }
 
-- (void)startTimerAndObservers {
+- (void)ensureItemChangedObserver {
+    if (self.registeredItemObserver) return;
     NSString *itemNote = [[KyoSCPlaybackBridge shared] itemChangedNotificationName];
     if (itemNote.length > 0) {
+        self.registeredItemObserver = YES;
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:itemNote object:nil];
+        os_log(OS_LOG_DEFAULT, "KyoSC MiniBar registered itemChanged observer: %{public}@", itemNote);
     }
+}
+
+- (void)startTimerAndObservers {
+    [self ensureItemChangedObserver];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
@@ -395,20 +422,23 @@ static const CGFloat kStockTabRowHeight = 49.0;
     self.miniArtwork.frame = CGRectMake(8.0, (kMiniHeight - artSize) * 0.5, artSize, artSize);
     self.miniArtwork.layer.cornerRadius = artSize * 0.5;
 
-    // Chroma mini-player right controls: AirPlay + Play/Pause only (airy spacing, no crowded skip button).
-    CGFloat rightEdge = miniWidth - 18.0;
-    CGFloat playW = 34.0;
-    CGFloat routeW = 34.0;
-    CGFloat gap = 14.0;
+    // Chroma mini-player right controls: Like + AirPlay + Play/Pause (airy spacing, Play anchored right).
+    CGFloat rightEdge = miniWidth - 14.0;
+    CGFloat playW = 32.0;
+    CGFloat routeW = 30.0;
+    CGFloat likeW = 30.0;
+    CGFloat gap = 6.0;
     CGFloat btnH = 40.0;
     self.miniPlayButton.frame = CGRectMake(rightEdge - playW, (kMiniHeight - btnH) * 0.5, playW, btnH);
-    self.miniRoutePicker.bounds = CGRectMake(0.0, 0.0, routeW, 34.0);
+    self.miniRoutePicker.bounds = CGRectMake(0.0, 0.0, routeW, 32.0);
     self.miniRoutePicker.center = CGPointMake(CGRectGetMinX(self.miniPlayButton.frame) - gap - routeW * 0.5, kMiniHeight * 0.5);
+    self.miniLikeButton.frame = CGRectMake(CGRectGetMinX(self.miniPlayButton.frame) - gap - routeW - gap - likeW, (kMiniHeight - btnH) * 0.5, likeW, btnH);
 
     // Inline "Title • Artist" on line 1, active AirPlay output name (or artist) on line 2.
     CGFloat textX = CGRectGetMaxX(self.miniArtwork.frame) + 10.0;
-    CGFloat textW = MAX(0.0, (CGRectGetMinX(self.miniPlayButton.frame) - gap - routeW - 10.0) - textX);
-    self.miniTitleLabel.frame = CGRectMake(textX, 11.0, textW, 17.0);
+    CGFloat textW = MAX(0.0, (CGRectGetMinX(self.miniLikeButton.frame) - 6.0) - textX);
+    CGFloat titleY = self.miniArtistLabel.hidden ? 19.5 : 11.0;
+    self.miniTitleLabel.frame = CGRectMake(textX, titleY, textW, 17.0);
     self.miniArtistLabel.frame = CGRectMake(textX, 29.0, textW, 15.0);
 
     // Bottom edge progress bar flush inside capsule curve.
@@ -460,10 +490,119 @@ static const CGFloat kStockTabRowHeight = 49.0;
 
 #pragma mark - Playback refresh
 
+- (UIImage *)placeholderArtworkImage {
+    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+    return [UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg];
+}
+
+- (void)animateTrackSwapWithDirection:(NSInteger)direction snapshotView:(UIView * _Nullable)snapshot {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        if (snapshot) {
+            [UIView animateWithDuration:0.18 animations:^{
+                snapshot.alpha = 0.0;
+            } completion:^(BOOL finished) {
+                [snapshot removeFromSuperview];
+            }];
+        }
+        return;
+    }
+
+    CGFloat dir = (direction < 0) ? -1.0 : 1.0; // +1 next: old exits left, new enters right
+    CGFloat travel = 42.0;
+
+    if (snapshot) {
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            snapshot.transform = CGAffineTransformConcat(
+                CGAffineTransformMakeScale(0.92, 0.92),
+                CGAffineTransformMakeTranslation(-dir * 52.0, 0.0));
+            snapshot.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            [snapshot removeFromSuperview];
+        }];
+    }
+
+    self.miniArtwork.transform = CGAffineTransformConcat(
+        CGAffineTransformMakeScale(0.88, 0.88),
+        CGAffineTransformMakeTranslation(dir * (travel * 0.72), 0.0));
+    self.miniTitleLabel.transform = CGAffineTransformMakeTranslation(dir * travel, 0.0);
+    self.miniArtistLabel.transform = CGAffineTransformMakeTranslation(dir * travel, 0.0);
+    self.miniArtwork.alpha = 0.0;
+    self.miniTitleLabel.alpha = 0.0;
+    self.miniArtistLabel.alpha = 0.0;
+
+    KyoSCSpringAnimate(0.86, 0.36, ^{
+        self.miniArtwork.transform = CGAffineTransformIdentity;
+        self.miniTitleLabel.transform = CGAffineTransformIdentity;
+        self.miniArtistLabel.transform = CGAffineTransformIdentity;
+        self.miniArtwork.alpha = 1.0;
+        self.miniTitleLabel.alpha = 1.0;
+        self.miniArtistLabel.alpha = 1.0;
+    }, nil);
+}
+
+- (UIView * _Nullable)snapshotTrackContent {
+    if (CGRectIsEmpty(self.miniContentContainer.bounds) || self.miniPlayerView.hidden) return nil;
+    CGFloat rightClipX = CGRectGetMinX(self.miniLikeButton.frame) - 4.0;
+    CGRect crop = CGRectMake(0.0, 0.0, MAX(1.0, rightClipX), kMiniHeight);
+    UIView *holder = [[UIView alloc] initWithFrame:crop];
+    holder.userInteractionEnabled = NO;
+    holder.clipsToBounds = YES;
+    UIView *artSnap = [self.miniArtwork snapshotViewAfterScreenUpdates:NO];
+    if (artSnap) {
+        artSnap.bounds = self.miniArtwork.bounds;
+        artSnap.center = self.miniArtwork.center;
+        artSnap.transform = self.miniArtwork.transform;
+        artSnap.layer.cornerRadius = self.miniArtwork.layer.cornerRadius;
+        artSnap.clipsToBounds = YES;
+        [holder addSubview:artSnap];
+    }
+    UIView *titleSnap = [self.miniTitleLabel snapshotViewAfterScreenUpdates:NO];
+    if (titleSnap) {
+        titleSnap.bounds = self.miniTitleLabel.bounds;
+        titleSnap.center = self.miniTitleLabel.center;
+        titleSnap.transform = self.miniTitleLabel.transform;
+        [holder addSubview:titleSnap];
+    }
+    if (!self.miniArtistLabel.hidden) {
+        UIView *artistSnap = [self.miniArtistLabel snapshotViewAfterScreenUpdates:NO];
+        if (artistSnap) {
+            artistSnap.bounds = self.miniArtistLabel.bounds;
+            artistSnap.center = self.miniArtistLabel.center;
+            artistSnap.transform = self.miniArtistLabel.transform;
+            [holder addSubview:artistSnap];
+        }
+    }
+    return holder;
+}
+
+- (void)updateLikeButtonState:(BOOL)liked animated:(BOOL)animated {
+    if (self.currentLikedState == liked && animated) return;
+    self.currentLikedState = liked;
+    UIImageSymbolConfiguration *heartCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.5 weight:UIImageSymbolWeightMedium];
+    NSString *sym = liked ? @"heart.fill" : @"heart";
+    UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:heartCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIColor *tint = liked ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.80];
+    [self.miniLikeButton setImage:img forState:UIControlStateNormal];
+    self.miniLikeButton.tintColor = tint;
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        self.miniLikeButton.transform = CGAffineTransformMakeScale(0.74, 0.74);
+        KyoSCSpringAnimate(0.58, 0.34, ^{
+            self.miniLikeButton.transform = CGAffineTransformIdentity;
+        }, nil);
+    }
+}
+
 - (void)refreshPlaybackState {
+    [self ensureItemChangedObserver];
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
     id item = [bridge currentItem];
     if (!item) {
+        self.lastTrackKey = nil;
+        self.currentArtworkURL = nil;
+        self.loadedArtworkImage = nil;
         if (self.miniPlayerVisible) {
             [self setMiniPlayerVisible:NO animated:YES];
         }
@@ -471,6 +610,25 @@ static const CGFloat kStockTabRowHeight = 49.0;
     }
 
     NSString *trackKey = [bridge currentTrackKey];
+    BOOL isInitialTrack = (self.lastTrackKey.length == 0);
+    BOOL trackChanged = (trackKey.length > 0 && ![trackKey isEqualToString:self.lastTrackKey]);
+    UIView *oldSnapshot = nil;
+    NSInteger slideDir = 1;
+    if (trackChanged) {
+        if (!isInitialTrack) {
+            oldSnapshot = [self snapshotTrackContent];
+            if (oldSnapshot) {
+                [self.miniContentContainer addSubview:oldSnapshot];
+            }
+            if (self.pendingSlideUntil > CACurrentMediaTime() && self.pendingSlideDirection != 0) {
+                slideDir = self.pendingSlideDirection;
+            }
+            self.pendingSlideDirection = 0;
+            self.pendingSlideUntil = 0.0;
+        }
+        self.lastTrackKey = [trackKey copy];
+    }
+
     NSString *titleCheck = [bridge currentTitle];
     if (trackKey.length > 0 && titleCheck.length > 0 && ![titleCheck isEqualToString:@"SoundCloud"] &&
         [bridge durationSeconds] > 0 && ![trackKey isEqualToString:self.lastPrefetchedTrackKey]) {
@@ -501,6 +659,10 @@ static const CGFloat kStockTabRowHeight = 49.0;
             break;
         }
     }
+    CGFloat textX = CGRectGetMaxX(self.miniArtwork.frame) + 10.0;
+    CGFloat textW = self.miniLikeButton.frame.size.width > 0.0
+        ? MAX(0.0, (CGRectGetMinX(self.miniLikeButton.frame) - 6.0) - textX)
+        : self.miniTitleLabel.frame.size.width;
     if (extOut && extOut.portName.length > 0) {
         NSMutableAttributedString *routeText = [[NSMutableAttributedString alloc] init];
         UIImageSymbolConfiguration *rCfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightMedium];
@@ -519,13 +681,15 @@ static const CGFloat kStockTabRowHeight = 49.0;
         [routeText addAttribute:NSForegroundColorAttributeName value:KyoSCAccentColor() range:NSMakeRange(0, routeText.length)];
         self.miniArtistLabel.attributedText = routeText;
         self.miniArtistLabel.hidden = NO;
-        self.miniTitleLabel.frame = CGRectMake(CGRectGetMaxX(self.miniArtwork.frame) + 10.0, 11.0, self.miniTitleLabel.frame.size.width, 17.0);
+        self.miniTitleLabel.frame = CGRectMake(textX, 11.0, textW, 17.0);
     } else {
         self.miniArtistLabel.text = artist;
         self.miniArtistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
         self.miniArtistLabel.hidden = (artist.length == 0);
-        self.miniTitleLabel.frame = CGRectMake(CGRectGetMaxX(self.miniArtwork.frame) + 10.0, self.miniArtistLabel.hidden ? 19.5 : 11.0, self.miniTitleLabel.frame.size.width, 17.0);
+        self.miniTitleLabel.frame = CGRectMake(textX, self.miniArtistLabel.hidden ? 19.5 : 11.0, textW, 17.0);
     }
+
+    [self updateLikeButtonState:[bridge effectiveIsLiked] animated:!isInitialTrack && !trackChanged];
 
     BOOL playing = [self effectiveIsPlaying];
     NSString *playIcon = playing ? @"pause.fill" : @"play.fill";
@@ -538,11 +702,31 @@ static const CGFloat kStockTabRowHeight = 49.0;
     [self updateMiniProgressBar];
 
     NSURL *artURL = [[KyoSCArtworkLoader sharedLoader] artworkURLForItem:item];
+    if (trackChanged) {
+        // Always reset stale previous-track artwork immediately when track changes.
+        self.currentArtworkURL = nil;
+        UIImage *cached = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedImageForURL:artURL] : nil;
+        KyoSCArtworkPalette *cachedPalette = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedPaletteForURL:artURL] : nil;
+        if (cached) {
+            self.loadedArtworkImage = cached;
+            self.miniArtwork.image = cached;
+            if (cachedPalette.primaryColor) self.accentColor = cachedPalette.primaryColor;
+        } else {
+            self.loadedArtworkImage = nil;
+            self.miniArtwork.image = [self placeholderArtworkImage];
+        }
+        if (!isInitialTrack) {
+            [self animateTrackSwapWithDirection:slideDir snapshotView:oldSnapshot];
+        }
+    }
+
     if (artURL && ![artURL isEqual:self.currentArtworkURL]) {
         self.currentArtworkURL = artURL;
+        NSString *expectedTrackKey = [trackKey copy];
         __weak typeof(self) weakSelf = self;
         [[KyoSCArtworkLoader sharedLoader] loadImageForURL:artURL completion:^(UIImage *image, KyoSCArtworkPalette *palette) {
-            if (![artURL isEqual:weakSelf.currentArtworkURL]) {
+            if (![artURL isEqual:weakSelf.currentArtworkURL] ||
+                (expectedTrackKey.length > 0 && ![expectedTrackKey isEqualToString:weakSelf.lastTrackKey])) {
                 return;
             }
             if (palette.primaryColor) {
@@ -551,7 +735,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
             if (image) {
                 weakSelf.loadedArtworkImage = image;
                 [UIView transitionWithView:weakSelf.miniArtwork
-                                  duration:0.25
+                                  duration:(trackChanged ? 0.14 : 0.25)
                                    options:UIViewAnimationOptionTransitionCrossDissolve
                                 animations:^{
                     weakSelf.miniArtwork.image = image;
@@ -562,6 +746,15 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 #pragma mark - Actions
+
+- (void)handleMiniLikeDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.82); }
+- (void)handleMiniLikeCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
+- (void)handleMiniLikeTap:(UIButton *)sender {
+    KyoSCApplyPressScale(sender, NO, 1.0);
+    [self.impactHaptic impactOccurred];
+    [[KyoSCPlaybackBridge shared] toggleLike];
+    [self updateLikeButtonState:[[KyoSCPlaybackBridge shared] effectiveIsLiked] animated:YES];
+}
 
 - (void)handleMiniPlayDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.86); }
 - (void)handleMiniPlayCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
@@ -578,8 +771,10 @@ static const CGFloat kStockTabRowHeight = 49.0;
 - (void)handleMiniNextTap:(UIButton *)sender {
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.impactHaptic impactOccurred];
+    self.pendingSlideDirection = 1;
+    self.pendingSlideUntil = CACurrentMediaTime() + 1.5;
     [[KyoSCPlaybackBridge shared] playNext];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self refreshPlaybackState];
     });
 }
@@ -613,10 +808,38 @@ static const CGFloat kStockTabRowHeight = 49.0;
         CGFloat projected = tx.x + KyoSCProjectMomentum(vel.x, 0.99);
         if (projected < -110.0) {
             [self.impactHaptic impactOccurred];
+            NSString *beforeKey = [self.lastTrackKey copy];
+            self.pendingSlideDirection = 1;
+            self.pendingSlideUntil = CACurrentMediaTime() + 1.5;
             [[KyoSCPlaybackBridge shared] playNext];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self refreshPlaybackState];
+                if ([self.lastTrackKey isEqualToString:beforeKey]) {
+                    KyoSCSpringAnimate(0.84, 0.30, ^{
+                        self.miniArtwork.transform = CGAffineTransformIdentity;
+                        self.miniTitleLabel.transform = CGAffineTransformIdentity;
+                        self.miniArtistLabel.transform = CGAffineTransformIdentity;
+                    }, nil);
+                }
+            });
+            return;
         } else if (projected > 110.0) {
             [self.impactHaptic impactOccurred];
+            NSString *beforeKey = [self.lastTrackKey copy];
+            self.pendingSlideDirection = -1;
+            self.pendingSlideUntil = CACurrentMediaTime() + 1.5;
             [[KyoSCPlaybackBridge shared] playPrevious];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self refreshPlaybackState];
+                if ([self.lastTrackKey isEqualToString:beforeKey]) {
+                    KyoSCSpringAnimate(0.84, 0.30, ^{
+                        self.miniArtwork.transform = CGAffineTransformIdentity;
+                        self.miniTitleLabel.transform = CGAffineTransformIdentity;
+                        self.miniArtistLabel.transform = CGAffineTransformIdentity;
+                    }, nil);
+                }
+            });
+            return;
         }
         KyoSCSpringAnimate(0.84, 0.34, ^{
             self.miniArtwork.transform = CGAffineTransformIdentity;

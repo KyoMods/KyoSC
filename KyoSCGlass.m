@@ -746,6 +746,30 @@ NSNotificationName const KyoSCPlaybackStateDidChangeNotification = @"kyosc.playb
 - (BOOL)isPlaying;
 @end
 
+@interface KyoSCLikeCommandAPI : NSObject
+- (nullable instancetype)initWithUrn:(id)urn shouldLike:(BOOL)shouldLike;
+- (void)execute;
+@end
+
+@interface KyoSCMiniplayerPageAPI : NSObject
+- (nullable NSArray<UIViewController *> *)viewControllers;
+@end
+
+@interface KyoSCMiniplayerItemAPI : NSObject
+- (nullable UIButton *)likeButton;
+- (void)didPressLikeButton:(nullable id)sender;
+- (nullable id)track;
+- (nullable id)item;
+- (nullable id)playQueueItem;
+- (nullable id)urn;
+@end
+
+@interface KyoSCItemLikeCompat : NSObject
+- (BOOL)isLiked;
+- (BOOL)liked;
+- (BOOL)userFavorite;
+@end
+
 static NSInteger KyoSCNextRepeatMode(NSInteger current) {
     // Verified from PlaybackService.toggleRepeatMode (0x39d20):
     // 0 (off) -> 2 (all) -> 1 (one) -> 0 (off).
@@ -756,6 +780,13 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
 
 @implementation KyoSCPlaybackBridge {
     __weak id _nativePlayer;
+    __weak id _miniplayerPageVC;
+    __weak id _miniplayerItemVC;
+    NSHashTable *_miniplayerItemVCs;
+    NSMutableDictionary<NSString *, NSNumber *> *_likedByTrackKey;
+    id _transitionItem;
+    CFTimeInterval _transitionItemUntil;
+
     NSInteger _lastTransitionState;
     NSUInteger _lastTransitionReason;
     BOOL _hasTransitionState;
@@ -770,9 +801,13 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
     CFTimeInterval _shuffleIntentUntil;
     NSInteger _repeatIntent;
     CFTimeInterval _repeatIntentUntil;
+    BOOL _likeIntent;
+    CFTimeInterval _likeIntentUntil;
+    NSString *_likeIntentTrackKey;
     NSTimeInterval _seekIntent;
     CFTimeInterval _seekIntentUntil;
     NSString *_lastObservedTrackKey;
+    BOOL _loggedLikeButtonMeta;
 }
 
 + (instancetype)shared {
@@ -789,6 +824,8 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
     if (self) {
         _lastTransitionState = -1;
         _repeatIntent = -1;
+        _miniplayerItemVCs = [NSHashTable weakObjectsHashTable];
+        _likedByTrackKey = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -813,14 +850,28 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
         self->_lastTransitionState = state;
         self->_lastTransitionReason = reason;
         self->_hasTransitionState = YES;
+        BOOL itemSwitched = NO;
+        if (item && [item respondsToSelector:@selector(title)]) {
+            NSString *newKey = [self trackKeyForItem:item];
+            if (newKey.length > 0 && ![newKey isEqualToString:self->_lastObservedTrackKey]) {
+                self->_lastObservedTrackKey = [newKey copy];
+                self->_transitionItem = item;
+                self->_transitionItemUntil = CACurrentMediaTime() + 1.25;
+                [self clearTransientIntentsForTrackChange];
+                itemSwitched = YES;
+            } else {
+                self->_transitionItem = item;
+                self->_transitionItemUntil = CACurrentMediaTime() + 0.5;
+            }
+        }
         // Keep brief intent window only while SoundCloud/NativeFader completes the command.
         if (state == 1 && self->_playIntent) {
             self->_playIntentUntil = 0.0;
         } else if ((state == 2 || state == 0 || state == 4) && !self->_playIntent) {
             self->_playIntentUntil = 0.0;
         }
-        os_log(OS_LOG_DEFAULT, "KyoSC Transition: state=%{public}ld reason=%{public}lu native=%{public}d",
-               (long)state, (unsigned long)reason, [self rawNativeIsPlaying]);
+        os_log(OS_LOG_DEFAULT, "KyoSC Transition: state=%{public}ld reason=%{public}lu native=%{public}d switched=%{public}d",
+               (long)state, (unsigned long)reason, [self rawNativeIsPlaying], itemSwitched);
         [self postStateChanged];
     };
     if ([NSThread isMainThread]) apply();
@@ -835,6 +886,12 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
         self->_hasLiveProgress = YES;
         if (self->_seekIntentUntil > 0.0 && fabs(duration - self->_seekIntent) < 1.5) {
             self->_seekIntentUntil = 0.0;
+        }
+        NSString *tk = [self currentTrackKey];
+        if (tk.length > 0 && ![tk isEqualToString:self->_lastObservedTrackKey]) {
+            self->_lastObservedTrackKey = [tk copy];
+            [self clearTransientIntentsForTrackChange];
+            [self postStateChanged];
         }
     };
     if ([NSThread isMainThread]) apply();
@@ -884,9 +941,139 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
 - (void)clearTransientIntentsForTrackChange {
     _playIntentUntil = 0.0;
     _seekIntentUntil = 0.0;
+    _likeIntentUntil = 0.0;
+    _likeIntentTrackKey = nil;
     _hasLiveProgress = NO;
     _liveProgress = 0.0;
     _liveProgressAt = 0.0;
+}
+
+- (void)registerMiniplayerPageVC:(nullable id)pageVC {
+    if (!pageVC) return;
+    _miniplayerPageVC = pageVC;
+}
+
+- (nullable NSNumber *)readLikeStateFromButton:(nullable UIButton *)btn {
+    if (!btn) return nil;
+    if (btn.isSelected) return @YES;
+    NSString *lbl = (btn.accessibilityLabel ?: @"").lowercaseString;
+    NSString *val = (btn.accessibilityValue ?: @"").lowercaseString;
+    if ([lbl containsString:@"unlike"] || [lbl containsString:@"remove like"] || [lbl containsString:@"liked"] ||
+        [val isEqualToString:@"liked"] || [val isEqualToString:@"selected"] || [val isEqualToString:@"1"]) {
+        return @YES;
+    }
+    if ([lbl containsString:@"like"]) {
+        return @NO;
+    }
+    return @NO;
+}
+
+- (nullable NSString *)trackKeyForItem:(nullable id)item {
+    if (!item) return @"";
+    if ([item respondsToSelector:@selector(urn)]) {
+        NSString *urnStr = KyoSCStringFromUrn([(KyoSCPlayQueueItemAPI *)item urn]);
+        if (urnStr.length > 0) return urnStr;
+    }
+    if ([item respondsToSelector:@selector(permalinkURL)]) {
+        NSURL *url = [(KyoSCPlayQueueItemAPI *)item permalinkURL];
+        if ([url isKindOfClass:[NSURL class]] && url.absoluteString.length > 0) return url.absoluteString;
+    }
+    NSString *title = [item respondsToSelector:@selector(title)] ? [(KyoSCPlayQueueItemAPI *)item title] : @"";
+    NSString *artist = [item respondsToSelector:@selector(artistName)] ? [(KyoSCPlayQueueItemAPI *)item artistName] : @"";
+    if (![title isKindOfClass:[NSString class]]) title = @"";
+    if (![artist isKindOfClass:[NSString class]]) artist = @"";
+    if (title.length == 0 && artist.length == 0) return @"";
+    return [NSString stringWithFormat:@"%@|%@", title, artist];
+}
+
+- (nullable id)itemForMiniplayerItemVC:(id)itemVC {
+    if (!itemVC) return nil;
+    if ([itemVC respondsToSelector:@selector(playQueueItem)]) {
+        id q = [(KyoSCMiniplayerItemAPI *)itemVC playQueueItem];
+        if (q) return q;
+    }
+    if ([itemVC respondsToSelector:@selector(item)]) {
+        id q = [(KyoSCMiniplayerItemAPI *)itemVC item];
+        if (q) return q;
+    }
+    if ([itemVC respondsToSelector:@selector(track)]) {
+        id q = [(KyoSCMiniplayerItemAPI *)itemVC track];
+        if (q) return q;
+    }
+    return nil;
+}
+
+- (nullable id)matchingMiniplayerItemVCForTrackKey:(NSString *)trackKey {
+    if (trackKey.length > 0) {
+        for (id vc in _miniplayerItemVCs.allObjects) {
+            id item = [self itemForMiniplayerItemVC:vc];
+            if (item && [[self trackKeyForItem:item] isEqualToString:trackKey]) {
+                return vc;
+            }
+            if ([vc respondsToSelector:@selector(urn)]) {
+                NSString *u = KyoSCStringFromUrn([(KyoSCMiniplayerItemAPI *)vc urn]);
+                if (u.length > 0 && [u isEqualToString:trackKey]) return vc;
+            }
+        }
+    }
+    id pageVC = _miniplayerPageVC;
+    if (pageVC && [pageVC respondsToSelector:@selector(viewControllers)]) {
+        NSArray *vcs = [(KyoSCMiniplayerPageAPI *)pageVC viewControllers];
+        if ([vcs isKindOfClass:[NSArray class]] && vcs.count > 0) {
+            return vcs.firstObject;
+        }
+    }
+    return _miniplayerItemVC;
+}
+
+- (void)registerMiniplayerItemVC:(nullable id)itemVC {
+    if (!itemVC) return;
+    _miniplayerItemVC = itemVC;
+    [_miniplayerItemVCs addObject:itemVC];
+    if ([itemVC respondsToSelector:@selector(likeButton)]) {
+        UIButton *btn = [(KyoSCMiniplayerItemAPI *)itemVC likeButton];
+        if ([btn isKindOfClass:[UIButton class]]) {
+            if (!_loggedLikeButtonMeta) {
+                _loggedLikeButtonMeta = YES;
+                os_log(OS_LOG_DEFAULT, "KyoSC LikeBtn: selected=%d label=%{public}@ val=%{public}@ hasAction=%d hasLikeCmd=%d",
+                       btn.isSelected, btn.accessibilityLabel ?: @"", btn.accessibilityValue ?: @"",
+                       [itemVC respondsToSelector:@selector(didPressLikeButton:)],
+                       NSClassFromString(@"LikeCommand") != nil);
+            }
+            NSNumber *state = [self readLikeStateFromButton:btn];
+            id item = [self itemForMiniplayerItemVC:itemVC];
+            NSString *tk = item ? [self trackKeyForItem:item] : [self currentTrackKey];
+            if (state && tk.length > 0) {
+                NSNumber *prev = _likedByTrackKey[tk];
+                if (!prev || prev.boolValue != state.boolValue) {
+                    _likedByTrackKey[tk] = state;
+                    [self postStateChanged];
+                }
+            }
+        }
+    }
+}
+
+- (void)noteLikedState:(BOOL)liked forTrackKey:(nullable NSString *)trackKey {
+    void (^apply)(void) = ^{
+        NSString *tk = (trackKey.length > 0) ? trackKey : [self currentTrackKey];
+        if (tk.length == 0) return;
+        self->_likedByTrackKey[tk] = @(liked);
+        if ([tk isEqualToString:self->_likeIntentTrackKey] && liked == self->_likeIntent) {
+            self->_likeIntentUntil = 0.0;
+        }
+        [self postStateChanged];
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+- (void)noteMiniplayerLikeTapped:(nullable id)itemVC {
+    if (!itemVC) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self registerMiniplayerItemVC:itemVC];
+        [self postStateChanged];
+    });
 }
 
 - (int)rawNativeIsPlaying {
@@ -907,8 +1094,23 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
 
 - (nullable id)currentItem {
     id service = [self playbackService];
+    id svcItem = nil;
     if (service && [service respondsToSelector:@selector(currentPlayQueueItem)]) {
-        return [service currentPlayQueueItem];
+        svcItem = [service currentPlayQueueItem];
+    }
+    if (svcItem) {
+        NSString *svcKey = [self trackKeyForItem:svcItem];
+        if (_transitionItem && CACurrentMediaTime() < _transitionItemUntil) {
+            NSString *txKey = [self trackKeyForItem:_transitionItem];
+            if (txKey.length > 0 && [txKey isEqualToString:svcKey]) {
+                _transitionItem = nil;
+                _transitionItemUntil = 0.0;
+            }
+        }
+        return svcItem;
+    }
+    if (_transitionItem && CACurrentMediaTime() < _transitionItemUntil) {
+        return _transitionItem;
     }
     return nil;
 }
@@ -1106,19 +1308,7 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
 }
 
 - (NSString *)currentTrackKey {
-    id item = [self currentItem];
-    if (!item) return @"";
-    if ([item respondsToSelector:@selector(urn)]) {
-        NSString *urnStr = KyoSCStringFromUrn([(KyoSCPlayQueueItemAPI *)item urn]);
-        if (urnStr.length > 0) return urnStr;
-    }
-    if ([item respondsToSelector:@selector(permalinkURL)]) {
-        NSURL *url = [(KyoSCPlayQueueItemAPI *)item permalinkURL];
-        if ([url isKindOfClass:[NSURL class]] && url.absoluteString.length > 0) return url.absoluteString;
-    }
-    NSString *title = [self currentTitle];
-    NSString *artist = [self currentArtist];
-    return [NSString stringWithFormat:@"%@|%@", title ?: @"", artist ?: @""];
+    return [self trackKeyForItem:[self currentItem]] ?: @"";
 }
 
 - (NSString *)currentTitle {
@@ -1205,6 +1395,93 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
     return result;
 }
 
+- (BOOL)isCurrentTrackLiked {
+    id item = [self currentItem];
+    if (!item) return NO;
+    NSString *tk = [self trackKeyForItem:item];
+
+    if ([item respondsToSelector:@selector(isLiked)]) {
+        return [(KyoSCItemLikeCompat *)item isLiked];
+    }
+    if ([item respondsToSelector:@selector(liked)]) {
+        return [(KyoSCItemLikeCompat *)item liked];
+    }
+    if ([item respondsToSelector:@selector(userFavorite)]) {
+        return [(KyoSCItemLikeCompat *)item userFavorite];
+    }
+    id itemVC = [self matchingMiniplayerItemVCForTrackKey:tk];
+    if (itemVC && [itemVC respondsToSelector:@selector(likeButton)]) {
+        UIButton *btn = [(KyoSCMiniplayerItemAPI *)itemVC likeButton];
+        if ([btn isKindOfClass:[UIButton class]]) {
+            NSNumber *state = [self readLikeStateFromButton:btn];
+            if (state && tk.length > 0) {
+                // Only overwrite cache from button if the button belongs to this exact track (or no track ref exists).
+                id vcItem = [self itemForMiniplayerItemVC:itemVC];
+                if (!vcItem || [[self trackKeyForItem:vcItem] isEqualToString:tk]) {
+                    _likedByTrackKey[tk] = state;
+                    return state.boolValue;
+                }
+            }
+        }
+    }
+    if (tk.length > 0 && _likedByTrackKey[tk]) {
+        return _likedByTrackKey[tk].boolValue;
+    }
+    return NO;
+}
+
+- (BOOL)effectiveIsLiked {
+    NSString *tk = [self currentTrackKey];
+    BOOL actual = [self isCurrentTrackLiked];
+    if (CACurrentMediaTime() < _likeIntentUntil && tk.length > 0 && [tk isEqualToString:_likeIntentTrackKey]) {
+        if (actual == _likeIntent) {
+            _likeIntentUntil = 0.0;
+            return actual;
+        }
+        return _likeIntent;
+    }
+    return actual;
+}
+
+- (void)toggleLike {
+    id item = [self currentItem];
+    if (!item) return;
+    NSString *tk = [self trackKeyForItem:item];
+    BOOL next = ![self effectiveIsLiked];
+    _likeIntent = next;
+    _likeIntentTrackKey = [tk copy];
+    _likeIntentUntil = CACurrentMediaTime() + 2.5;
+    if (tk.length > 0) {
+        _likedByTrackKey[tk] = @(next);
+    }
+    [self postStateChanged];
+
+    BOOL dispatched = NO;
+    id urn = [item respondsToSelector:@selector(urn)] ? [(KyoSCPlayQueueItemAPI *)item urn] : nil;
+    Class cmdCls = NSClassFromString(@"LikeCommand");
+    if (urn && cmdCls && [cmdCls instancesRespondToSelector:@selector(initWithUrn:shouldLike:)] &&
+        [cmdCls instancesRespondToSelector:@selector(execute)]) {
+        id cmd = [[cmdCls alloc] initWithUrn:urn shouldLike:next];
+        if (cmd) {
+            [(KyoSCLikeCommandAPI *)cmd execute];
+            dispatched = YES;
+            os_log(OS_LOG_DEFAULT, "KyoSC Like toggle via LikeCommand: next=%d tk=%{public}@", next, tk ?: @"");
+        }
+    }
+    if (!dispatched) {
+        id itemVC = [self matchingMiniplayerItemVCForTrackKey:tk];
+        if (itemVC && [itemVC respondsToSelector:@selector(didPressLikeButton:)]) {
+            UIButton *btn = [itemVC respondsToSelector:@selector(likeButton)] ? [(KyoSCMiniplayerItemAPI *)itemVC likeButton] : nil;
+            [(KyoSCMiniplayerItemAPI *)itemVC didPressLikeButton:btn];
+            dispatched = YES;
+            os_log(OS_LOG_DEFAULT, "KyoSC Like toggle via MiniplayerItemVC: next=%d tk=%{public}@", next, tk ?: @"");
+        }
+    }
+    if (!dispatched) {
+        os_log(OS_LOG_DEFAULT, "KyoSC Like toggle FAILED (no LikeCommand or MiniplayerItemVC) tk=%{public}@", tk ?: @"");
+    }
+}
+
 - (void)setPlaying:(BOOL)playing {
     KyoSCPlaybackServiceAPI *service = (KyoSCPlaybackServiceAPI *)[self playbackService];
     if (!service) return;
@@ -1225,6 +1502,8 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
 - (void)playNext {
     KyoSCPlaybackServiceAPI *service = (KyoSCPlaybackServiceAPI *)[self playbackService];
     if (service && [service respondsToSelector:@selector(moveToNextItemWithInteraction:)]) {
+        _transitionItem = nil;
+        _transitionItemUntil = 0.0;
         [self clearTransientIntentsForTrackChange];
         [service moveToNextItemWithInteraction:0];
         [self postStateChanged];
@@ -1239,6 +1518,8 @@ static NSInteger KyoSCNextRepeatMode(NSInteger current) {
         return;
     }
     if ([service respondsToSelector:@selector(moveToPreviousItemWithInteraction:)]) {
+        _transitionItem = nil;
+        _transitionItemUntil = 0.0;
         [self clearTransientIntentsForTrackChange];
         [service moveToPreviousItemWithInteraction:0];
         [self postStateChanged];
