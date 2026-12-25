@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (CGRect)miniArtworkFrameInWindow;
 - (nullable UIImage *)currentArtworkImage;
 - (void)setMiniPlayerContentHidden:(BOOL)hidden;
+- (void)setMiniPlayerMorphAlpha:(CGFloat)alpha;
 @end
 
 NS_ASSUME_NONNULL_END

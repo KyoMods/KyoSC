@@ -179,12 +179,57 @@ static const NSTimeInterval kLyricsOut = 0.16;
 - (void)setSymbolImage:(UIImage *)symbolImage withContentTransition:(id)transition options:(id)options;
 @end
 
+// Weak trampoline so CADisplayLink never retains KyoSCGlassPlayerViewController.
+@interface KyoSCMorphLinkProxy : NSObject
+@property (nonatomic, weak) id target;
+@property (nonatomic, assign) SEL selector;
+- (instancetype)initWithTarget:(id)target selector:(SEL)selector;
+- (void)step:(CADisplayLink *)link;
+@end
+
+@implementation KyoSCMorphLinkProxy
+- (instancetype)initWithTarget:(id)target selector:(SEL)selector {
+    self = [super init];
+    if (self) {
+        _target = target;
+        _selector = selector;
+    }
+    return self;
+}
+- (void)step:(CADisplayLink *)link {
+    id strongTarget = self.target;
+    if (!strongTarget) {
+        [link invalidate];
+        return;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [strongTarget performSelector:self.selector withObject:link];
+#pragma clang diagnostic pop
+}
+@end
+
 @interface KyoSCGlassPlayerViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *dimView;
 @property (nonatomic, strong) UIView *sheetView;
 @property (nonatomic, strong) KyoSCFlowLayer *flowLayer;
 @property (nonatomic, strong) UIView *contentView;
 @property (nonatomic, strong) UIPanGestureRecognizer *dismissPan;
+@property (nonatomic, strong) UIPanGestureRecognizer *artworkPan;
+@property (nonatomic, strong) UIImageView *morphFlyingCover;
+@property (nonatomic, assign) CGRect morphCardFrame;
+@property (nonatomic, assign) CGRect morphFromArtFrame;
+@property (nonatomic, assign) CGRect morphToArtFrame;
+@property (nonatomic, assign) CGFloat morphEndArtCornerRadius;
+@property (nonatomic, assign) CGFloat morphCurrentProgress;
+@property (nonatomic, assign) CGFloat morphTargetProgress;
+@property (nonatomic, assign) CGFloat morphVelocity;
+@property (nonatomic, assign) CGFloat morphOmega;
+@property (nonatomic, assign) CGFloat morphDragStartProgress;
+@property (nonatomic, assign) BOOL morphFromOpenCover;
+@property (nonatomic, strong, nullable) CADisplayLink *morphLink;
+@property (nonatomic, assign) CFTimeInterval morphLinkLastTime;
+@property (nonatomic, copy, nullable) void (^morphCompletion)(BOOL finished);
 
 // Header (Chroma PlayerHeader.x: glass close, context title, glass more)
 @property (nonatomic, strong) KyoSCGlassCircleButton *closeButton;
@@ -215,7 +260,9 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, strong) UIButton *artistButton;
 @property (nonatomic, strong) UIImageView *explicitBadgeView;
 @property (nonatomic, strong) UILabel *artistLabel;
-@property (nonatomic, strong) UIButton *likeButton;
+@property (nonatomic, strong) UIControl *likeButton;
+@property (nonatomic, strong) UIVisualEffectView *likeGlassView;
+@property (nonatomic, strong) UIImageView *likeGlyphView;
 @property (nonatomic, strong) KyoSCGlassScrubber *scrubber;
 @property (nonatomic, strong) UILabel *elapsedLabel;
 @property (nonatomic, strong) UILabel *remainingLabel;
@@ -246,6 +293,8 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, assign) BOOL currentArtworkPlayingState;
 @property (nonatomic, assign) BOOL currentLikedState;
 @property (nonatomic, assign) BOOL registeredItemObserver;
+@property (nonatomic, assign) BOOL inRefreshNowPlaying;
+@property (nonatomic, assign) BOOL didInvokeDismiss;
 @property (nonatomic, assign) CGFloat lyricsLikeShiftY;
 @property (nonatomic, copy) NSString *currentPlaySymbol;
 @end
@@ -269,6 +318,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)dealloc {
     [_updateTimer invalidate];
+    [_morphLink invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -285,6 +335,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
     _sheetView = [[UIView alloc] initWithFrame:self.view.bounds];
     _sheetView.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.08 alpha:1.0];
     _sheetView.clipsToBounds = YES;
+    _sheetView.alpha = 0.0;
     _sheetView.layer.cornerCurve = kCACornerCurveContinuous;
     _sheetView.layer.cornerRadius = KyoSCScreenCornerRadius();
     [self.view addSubview:_sheetView];
@@ -295,6 +346,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
     _contentView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _contentView.backgroundColor = [UIColor clearColor];
+    _contentView.alpha = 0.0;
     [_sheetView addSubview:_contentView];
 
     [self setupHeader];
@@ -386,10 +438,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
     _artworkImageView.clipsToBounds = YES;
     _artworkImageView.layer.cornerRadius = kKyoSCRadiusArtwork;
     _artworkImageView.layer.cornerCurve = kCACornerCurveContinuous;
-    _artworkImageView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:72.0 weight:UIImageSymbolWeightLight];
-    _artworkImageView.image = [UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg];
-    _artworkImageView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.42];
+    _artworkImageView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     _artworkImageView.userInteractionEnabled = YES;
     [_contentView addSubview:_artworkImageView];
 }
@@ -422,15 +471,27 @@ static const NSTimeInterval kLyricsOut = 0.16;
     _artistLabel.userInteractionEnabled = NO;
     [_artistButton addSubview:_artistLabel];
 
-    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightMedium];
-    _likeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _likeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-    _likeButton.layer.cornerRadius = 18.0;
-    _likeButton.layer.cornerCurve = kCACornerCurveContinuous;
-    _likeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
-    [_likeButton setImage:[[UIImage systemImageNamed:@"heart" withConfiguration:likeCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
-    [_likeButton addTarget:self action:@selector(handleButtonDown:) forControlEvents:UIControlEventTouchDown];
-    [_likeButton addTarget:self action:@selector(handleButtonCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    // Plain UIControl matching KyoSCGlassCircleButton so iOS 27 UIGlassEffect never hides/refracts the heart glyph.
+    _likeButton = [[UIControl alloc] initWithFrame:CGRectMake(0.0, 0.0, 36.0, 36.0)];
+    _likeButton.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _likeGlassView = KyoSCMakeGlassView(18.0, YES, YES, [UIColor colorWithWhite:1.0 alpha:0.08]);
+    _likeGlassView.userInteractionEnabled = NO;
+    _likeGlassView.accessibilityElementsHidden = YES;
+    _likeGlassView.autoresizingMask = UIViewAutoresizingNone;
+    _likeGlassView.frame = CGRectMake(0.0, 0.0, 36.0, 36.0);
+    [_likeButton insertSubview:_likeGlassView atIndex:0];
+
+    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.5 weight:UIImageSymbolWeightMedium];
+    _likeGlyphView = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:@"heart" withConfiguration:likeCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+    _likeGlyphView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    _likeGlyphView.contentMode = UIViewContentModeCenter;
+    _likeGlyphView.userInteractionEnabled = NO;
+    _likeGlyphView.frame = CGRectMake(0.0, 0.0, 36.0, 36.0);
+    _likeGlyphView.layer.zPosition = 2.0;
+    [_likeButton addSubview:_likeGlyphView];
+
+    [_likeButton addTarget:self action:@selector(handleLikeDown:) forControlEvents:UIControlEventTouchDown];
+    [_likeButton addTarget:self action:@selector(handleLikeCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [_likeButton addTarget:self action:@selector(handleLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
     [_contentView addSubview:_likeButton];
 
@@ -558,13 +619,16 @@ static const NSTimeInterval kLyricsOut = 0.16;
 }
 
 - (void)setupGestures {
+    // Chroma-style conflict-free gestures:
+    // Vertical swipe ANYWHERE (including over artwork!) dismisses interactively into the mini-player card;
+    // Horizontal swipe on the artwork skips tracks with directional slide.
     self.dismissPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDismissPan:)];
     self.dismissPan.delegate = self;
     [_sheetView addGestureRecognizer:self.dismissPan];
 
-    UIPanGestureRecognizer *artPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleArtworkPan:)];
-    [_artworkImageView addGestureRecognizer:artPan];
-    [self.dismissPan requireGestureRecognizerToFail:artPan];
+    self.artworkPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleArtworkPan:)];
+    self.artworkPan.delegate = self;
+    [_artworkImageView addGestureRecognizer:self.artworkPan];
 
     UITapGestureRecognizer *artTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleArtworkTapped:)];
     [_artworkImageView addGestureRecognizer:artTap];
@@ -572,10 +636,27 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 #pragma mark - UIGestureRecognizerDelegate
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == self.dismissPan) {
+        if (self.isDismissing) return NO;
+        CGPoint vel = [self.dismissPan velocityInView:self.view];
+        if (self.isTransitioning) {
+            return fabs(vel.y) >= fabs(vel.x) * 0.9;
+        }
+        return vel.y > 0.0 && fabs(vel.y) >= fabs(vel.x) * 0.9;
+    }
+    if (gestureRecognizer == self.artworkPan) {
+        if (self.lyricsOpen || self.lyricsAnimating || self.isTransitioning || self.isDismissing) return NO;
+        CGPoint vel = [self.artworkPan velocityInView:self.view];
+        return fabs(vel.x) > fabs(vel.y) * 1.1;
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     if (gestureRecognizer == self.dismissPan) {
+        // Artwork IS draggable down to dismiss (only block controls, scrubber, artist, and open lyrics).
         if ([touch.view isDescendantOfView:self.scrubber] ||
-            [touch.view isDescendantOfView:self.artworkImageView] ||
             [touch.view isDescendantOfView:self.artistButton] ||
             [touch.view isKindOfClass:[UIControl class]] ||
             (self.lyricsOpen && [touch.view isDescendantOfView:self.lyricsStageView])) {
@@ -587,13 +668,6 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 #pragma mark - Lifecycle & Morph Transition (Apple Music-style morph transition)
 
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    [self startTimer];
-    [self refreshNowPlaying:NO];
-    [self updateFlowMotion];
-}
-
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (!self.isShowing) {
@@ -604,10 +678,19 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [self stopMorphDisplayLink];
     [self.updateTimer invalidate];
     self.updateTimer = nil;
     self.flowLayer.moving = NO;
     self.karaokeView.pausedForTransition = YES;
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if ((self.isDismissing || self.isBeingDismissed || !self.presentingViewController) && !self.didInvokeDismiss) {
+        self.didInvokeDismiss = YES;
+        if (self.onDismiss) self.onDismiss();
+    }
 }
 
 - (void)startTimer {
@@ -634,6 +717,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
 
 - (void)handlePlaybackStateChanged:(NSNotification *)note {
     if (!self.viewIfLoaded) return;
+    if (self.isTransitioning || self.isDismissing) return;
     NSString *tk = [[KyoSCPlaybackBridge shared] currentTrackKey];
     if (tk.length > 0 && ![tk isEqualToString:self.currentTrackKey]) {
         [self refreshNowPlaying:YES];
@@ -657,19 +741,256 @@ static const NSTimeInterval kLyricsOut = 0.16;
     });
 }
 
+// Exact Chroma PlayerMorph.x interpolation helpers (t = 0 mini card, t = 1 full player).
+static CGFloat KyoSCLerp(CGFloat a, CGFloat b, CGFloat t) {
+    return a + (b - a) * t;
+}
+
+static CGRect KyoSCLerpRect(CGRect a, CGRect b, CGFloat t) {
+    return CGRectMake(KyoSCLerp(a.origin.x, b.origin.x, t), KyoSCLerp(a.origin.y, b.origin.y, t),
+                      KyoSCLerp(a.size.width, b.size.width, t), KyoSCLerp(a.size.height, b.size.height, t));
+}
+
+static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
+    CGFloat x = fmin(1.0, fmax(0.0, (t - from) / (to - from)));
+    return x * x * (3.0 - 2.0 * x);
+}
+
+- (CGFloat)restingArtworkScale {
+    if ([self effectiveIsPlaying]) return 1.0;
+    return UIAccessibilityIsReduceMotionEnabled() ? kPausedArtworkScaleReduceMotion : kPausedArtworkScale;
+}
+
+- (void)stopMorphDisplayLink {
+    [self.morphLink invalidate];
+    self.morphLink = nil;
+    self.morphLinkLastTime = 0.0;
+    self.morphCompletion = nil;
+}
+
+- (void)measureMorphEndpointsForOpen:(BOOL)isOpen {
+    self.morphCardFrame = CGRectIsEmpty(self.sourceMiniFrameInWindow)
+        ? CGRectMake(8.0, self.view.bounds.size.height - 140.0, self.view.bounds.size.width - 16.0, 56.0)
+        : [self.view convertRect:self.sourceMiniFrameInWindow fromView:nil];
+    self.morphFromArtFrame = CGRectIsEmpty(self.sourceArtworkFrameInWindow)
+        ? CGRectMake(self.morphCardFrame.origin.x + 8.0, self.morphCardFrame.origin.y + 8.0, 40.0, 40.0)
+        : [self.view convertRect:self.sourceArtworkFrameInWindow fromView:nil];
+
+    if (isOpen && !CGRectIsEmpty(self.baseArtworkFrame)) {
+        CGFloat s = [self restingArtworkScale];
+        CGFloat w = self.baseArtworkFrame.size.width * s;
+        CGFloat h = self.baseArtworkFrame.size.height * s;
+        self.morphToArtFrame = CGRectMake(CGRectGetMidX(self.baseArtworkFrame) - w * 0.5,
+                                          CGRectGetMidY(self.baseArtworkFrame) - h * 0.5,
+                                          w, h);
+        self.morphEndArtCornerRadius = kKyoSCRadiusArtwork * s;
+    } else {
+        // Preserve the artwork's actual rendered transform (paused 0.84, playing 1.0, or mid-spring)
+        // so dismissing never snaps size on frame 0.
+        self.morphToArtFrame = [self.view convertRect:self.artworkImageView.bounds fromView:self.artworkImageView];
+        CGFloat sx = hypot(self.artworkImageView.transform.a, self.artworkImageView.transform.c);
+        self.morphEndArtCornerRadius = self.artworkImageView.layer.cornerRadius * (sx > 0.01 ? sx : 1.0);
+    }
+}
+
+- (void)prepareInteractiveMorphForOpen:(BOOL)isOpen {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        [self.view layoutIfNeeded];
+        self.morphFromOpenCover = isOpen;
+        [self measureMorphEndpointsForOpen:isOpen];
+
+        if (!self.morphFlyingCover && self.artworkImageView.image && !self.lyricsOpen) {
+            UIImageView *fly = [[UIImageView alloc] initWithImage:self.artworkImageView.image];
+            fly.contentMode = UIViewContentModeScaleAspectFill;
+            fly.clipsToBounds = YES;
+            fly.layer.cornerCurve = kCACornerCurveContinuous;
+            fly.userInteractionEnabled = NO;
+            [self.view addSubview:fly];
+            self.morphFlyingCover = fly;
+            self.artworkImageView.alpha = 0.0;
+        }
+    }];
+    [CATransaction commit];
+}
+
+- (void)finishInteractiveMorphAtFull:(BOOL)atFull {
+    [self stopMorphDisplayLink];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        self.artworkImageView.alpha = 1.0;
+        self.artworkShadowPlate.alpha = 1.0;
+        if (self.morphFlyingCover) {
+            [self.morphFlyingCover removeFromSuperview];
+            self.morphFlyingCover = nil;
+        }
+        self.contentView.layer.sublayerTransform = CATransform3DIdentity;
+        self.sheetView.layer.sublayerTransform = CATransform3DIdentity;
+        self.morphFromOpenCover = NO;
+        if (atFull) {
+            self.morphCurrentProgress = 1.0;
+            self.sheetView.frame = self.view.bounds;
+            self.sheetView.layer.cornerRadius = 0.0;
+            self.sheetView.alpha = 1.0;
+            self.contentView.alpha = 1.0;
+            self.dimView.alpha = 1.0;
+            if (!self.lyricsOpen) {
+                BOOL playing = [self effectiveIsPlaying];
+                CGFloat s = playing ? 1.0 : (UIAccessibilityIsReduceMotionEnabled() ? kPausedArtworkScaleReduceMotion : kPausedArtworkScale);
+                CGAffineTransform rest = CGAffineTransformMakeScale(s, s);
+                self.artworkImageView.transform = rest;
+                self.artworkShadowPlate.transform = rest;
+                self.artworkShadowPlate.layer.shadowOpacity = playing ? 0.50f : 0.28f;
+                self.artworkShadowPlate.layer.shadowRadius = playing ? 26.0 : 14.0;
+                self.currentArtworkPlayingState = playing;
+                self.hasAnimatedArtworkScale = YES;
+            }
+        } else {
+            self.morphCurrentProgress = 0.0;
+            self.sheetView.alpha = 0.0;
+            self.contentView.alpha = 0.0;
+            self.dimView.alpha = 0.0;
+            if (self.onMorphProgress) {
+                self.onMorphProgress(0.0);
+            }
+        }
+    }];
+    [CATransaction commit];
+}
+
+// Frame-locked morph (Apple Music-style): always disables implicit Core Animation
+// actions so sublayerTransform, cornerRadius, sheetView, flying cover, and mini-player fade stay in sync.
+- (void)applyMorphProgress:(CGFloat)rawT {
+    CGFloat t = fmin(1.0, fmax(0.0, rawT));
+    self.morphCurrentProgress = t;
+    CGRect full = self.view.bounds;
+    CGRect sheet = KyoSCLerpRect(self.morphCardFrame, full, t);
+    CGFloat cardR = MIN(28.0, self.morphCardFrame.size.height * 0.5);
+    CGFloat radius = KyoSCLerp(cardR, KyoSCScreenCornerRadius(), t);
+    CGFloat scale = full.size.width > 0.0 ? sheet.size.width / full.size.width : 1.0;
+
+    // Top-center anchor inside sheetView keeps content centered horizontally and pinned to top edge.
+    CGSize sz = sheet.size;
+    CGPoint fullMid = CGPointMake(full.size.width * 0.5, full.size.height * 0.5);
+    CGPoint sheetMid = CGPointMake(sz.width * 0.5, sz.height * 0.5);
+    CGFloat tx = sheetMid.x - fullMid.x;
+    CGFloat ty = fullMid.y * (scale - 1.0);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        self.sheetView.frame = sheet;
+        self.sheetView.layer.cornerRadius = radius;
+        self.sheetView.alpha = KyoSCRamp(0.0, 0.08, t);
+        self.contentView.alpha = KyoSCRamp(0.08, 0.55, t);
+        self.dimView.alpha = t;
+        self.contentView.layer.sublayerTransform = CATransform3DScale(CATransform3DMakeTranslation(tx, ty, 0.0), scale, scale, 1.0);
+
+        if (self.morphFlyingCover) {
+            self.artworkImageView.alpha = 0.0;
+            self.artworkShadowPlate.alpha = KyoSCRamp(0.60, 1.0, t);
+            self.morphFlyingCover.frame = KyoSCLerpRect(self.morphFromArtFrame, self.morphToArtFrame, t);
+            self.morphFlyingCover.layer.cornerRadius = KyoSCLerp(self.morphFromArtFrame.size.width * 0.5, self.morphEndArtCornerRadius, t);
+        }
+        if (self.onMorphProgress) {
+            self.onMorphProgress(t);
+        }
+    }];
+    [CATransaction commit];
+}
+
+// Analytical critically-damped spring (zeta = 1.0) driven frame-by-frame via CADisplayLink.
+// Keeps sublayerTransform, cornerRadius, cover, and mini-player in sync.
+- (void)animateMorphToProgress:(CGFloat)target
+               initialVelocity:(CGFloat)velocity
+                      duration:(NSTimeInterval)duration
+                    completion:(void (^ _Nullable)(BOOL finished))completion {
+    [self stopMorphDisplayLink];
+    self.morphTargetProgress = fmin(1.0, fmax(0.0, target));
+    self.morphVelocity = fmax(-4.5, fmin(4.5, velocity));
+    self.morphOmega = (CGFloat)(6.6 / MAX(0.18, duration));
+    self.morphCompletion = completion;
+    self.morphLinkLastTime = CACurrentMediaTime();
+
+    KyoSCMorphLinkProxy *proxy = [[KyoSCMorphLinkProxy alloc] initWithTarget:self selector:@selector(handleMorphDisplayLink:)];
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(step:)];
+    if (@available(iOS 15.0, *)) {
+        link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    }
+    [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    self.morphLink = link;
+}
+
+- (void)handleMorphDisplayLink:(CADisplayLink *)link {
+    CFTimeInterval now = link.timestamp > 0.0 ? link.timestamp : CACurrentMediaTime();
+    CFTimeInterval rawDt = self.morphLinkLastTime > 0.0 ? (now - self.morphLinkLastTime) : (1.0 / 60.0);
+    self.morphLinkLastTime = now;
+    CGFloat dt = (CGFloat)fmax(1.0 / 240.0, fmin(1.0 / 30.0, rawDt));
+
+    CGFloat w = self.morphOmega;
+    CGFloat x0 = self.morphCurrentProgress - self.morphTargetProgress;
+    CGFloat v0 = self.morphVelocity;
+    CGFloat e = exp(-w * dt);
+    CGFloat c = v0 + w * x0;
+    CGFloat x = (x0 + c * dt) * e;
+    CGFloat v = (v0 - w * c * dt) * e;
+    CGFloat nextP = self.morphTargetProgress + x;
+
+    BOOL closeDone = (self.morphTargetProgress <= 0.0001 && nextP <= 0.002 && v <= 0.02);
+    BOOL settled = (fabs(x) < 0.0012 && fabs(v) < 0.015);
+    if (closeDone || settled) {
+        CGFloat finalT = self.morphTargetProgress;
+        void (^done)(BOOL) = self.morphCompletion;
+        [self stopMorphDisplayLink];
+        [self applyMorphProgress:finalT];
+        if (done) done(YES);
+        return;
+    }
+
+    self.morphVelocity = v;
+    [self applyMorphProgress:nextP];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self startTimer];
+    [self refreshNowPlaying:NO];
+    if (!self.isShowing && !UIAccessibilityIsReduceMotionEnabled() && !CGRectIsEmpty(self.sourceMiniFrameInWindow)) {
+        // Lock isTransitioning BEFORE the first layout pass so viewDidLayoutSubviews never snaps
+        // sheetView to full screen between viewWillAppear: and viewDidAppear:.
+        self.isTransitioning = YES;
+        self.morphCurrentProgress = 0.0;
+        BOOL playing = [self effectiveIsPlaying];
+        self.currentArtworkPlayingState = playing;
+        self.hasAnimatedArtworkScale = YES;
+        CGFloat s = playing ? 1.0 : kPausedArtworkScale;
+        self.artworkImageView.transform = CGAffineTransformMakeScale(s, s);
+        self.artworkShadowPlate.transform = CGAffineTransformMakeScale(s, s);
+        [self prepareInteractiveMorphForOpen:YES];
+        [self applyMorphProgress:0.0];
+    }
+    [self updateFlowMotion];
+}
+
 - (void)animateMorphIn {
+    if (self.isDismissing) return;
     CGRect fullBounds = self.view.bounds;
     [self.view layoutIfNeeded];
 
     if (UIAccessibilityIsReduceMotionEnabled() || CGRectIsEmpty(self.sourceMiniFrameInWindow)) {
+        self.isTransitioning = NO;
         self.sheetView.frame = fullBounds;
         self.sheetView.layer.cornerRadius = 0.0;
         self.sheetView.alpha = 0.0;
+        self.contentView.alpha = 1.0;
         self.dimView.alpha = 0.0;
-        [UIView animateWithDuration:0.24 animations:^{
+        [UIView animateWithDuration:0.26 animations:^{
             self.sheetView.alpha = 1.0;
             self.dimView.alpha = 1.0;
         } completion:^(BOOL finished) {
+            if (self.onMorphProgress) self.onMorphProgress(1.0);
             [self updateFlowMotion];
         }];
         return;
@@ -679,53 +1000,20 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.flowLayer.moving = NO;
     self.karaokeView.pausedForTransition = YES;
 
-    CGRect fromCard = [self.view convertRect:self.sourceMiniFrameInWindow fromView:nil];
-    CGRect targetArt = [self.view convertRect:self.artworkImageView.bounds fromView:self.artworkImageView];
-    BOOL canFlyArt = (self.artworkImageView.image != nil && !CGRectIsEmpty(self.sourceArtworkFrameInWindow));
-    CGRect fromArt = canFlyArt ? [self.view convertRect:self.sourceArtworkFrameInWindow fromView:nil] : CGRectZero;
+    // Re-measure now that self.view.window and real safeAreaInsets are attached!
+    [self prepareInteractiveMorphForOpen:YES];
+    [self applyMorphProgress:0.0];
 
-    UIImageView *flyingCover = nil;
-    if (canFlyArt) {
-        flyingCover = [[UIImageView alloc] initWithImage:self.artworkImageView.image];
-        flyingCover.contentMode = UIViewContentModeScaleAspectFill;
-        flyingCover.clipsToBounds = YES;
-        flyingCover.layer.cornerCurve = kCACornerCurveContinuous;
-        flyingCover.layer.cornerRadius = fromArt.size.width * 0.5;
-        flyingCover.frame = fromArt;
-        [self.view addSubview:flyingCover];
-        self.artworkImageView.alpha = 0.0;
-        self.artworkShadowPlate.alpha = 0.0;
-    }
-
-    self.sheetView.frame = fromCard;
-    self.sheetView.layer.cornerRadius = fromCard.size.height * 0.5;
-    self.sheetView.alpha = 0.96;
-    self.contentView.alpha = 0.0;
-    self.dimView.alpha = 0.0;
-
-    CGFloat screenR = KyoSCScreenCornerRadius();
-    KyoSCSpringAnimate(0.86, 0.48, ^{
-        self.sheetView.frame = fullBounds;
-        self.sheetView.layer.cornerRadius = screenR;
-        self.sheetView.alpha = 1.0;
-        self.contentView.alpha = 1.0;
-        self.dimView.alpha = 1.0;
-        if (flyingCover) {
-            flyingCover.frame = targetArt;
-            flyingCover.layer.cornerRadius = kKyoSCRadiusArtwork;
-        }
-    }, ^(BOOL finished) {
-        self.sheetView.layer.cornerRadius = 0.0;
-        if (flyingCover) {
-            self.artworkImageView.alpha = 1.0;
-            self.artworkShadowPlate.alpha = 1.0;
-            [flyingCover removeFromSuperview];
-        }
+    __weak typeof(self) weakSelf = self;
+    [self animateMorphToProgress:1.0 initialVelocity:0.0 duration:0.45 completion:^(BOOL finished) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self finishInteractiveMorphAtFull:YES];
         self.isTransitioning = NO;
         self.karaokeView.pausedForTransition = NO;
-        [self updateArtworkScaleForPlaying:[self effectiveIsPlaying] animated:YES];
+        [self updateProgressUI];
         [self updateFlowMotion];
-    });
+    }];
 }
 
 - (void)dismissPlayerWithVelocity:(CGFloat)velocity completion:(void (^ _Nullable)(void))completion {
@@ -736,41 +1024,59 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.karaokeView.pausedForTransition = YES;
     [self.updateTimer invalidate];
     self.updateTimer = nil;
+    [self stopMorphDisplayLink];
+    // Cancel active pan recognizers so no trailing Changed/Ended events race with dismissal.
+    self.dismissPan.enabled = NO;
+    self.dismissPan.enabled = YES;
+    self.artworkPan.enabled = NO;
+    self.artworkPan.enabled = YES;
 
-    // Reveal the floating mini-player immediately under the dismissing sheet (like Apple Music PlayerMorph.x).
     if (self.onBeginDismiss) self.onBeginDismiss();
 
-    void (^finish)(void) = ^{
-        [self dismissViewControllerAnimated:NO completion:^{
+    __weak typeof(self) weakSelf = self;
+    void (^notifyDone)(void) = ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self && !self.didInvokeDismiss) {
+            self.didInvokeDismiss = YES;
             if (self.onDismiss) self.onDismiss();
-            if (completion) completion();
-        }];
+        }
+        if (completion) completion();
     };
 
-    if (UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.18 animations:^{
+    void (^finish)(void) = ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self finishInteractiveMorphAtFull:NO];
+        UIViewController *presenter = self.presentingViewController;
+        if (presenter) {
+            // Dismiss from presenter so any child menu/alert presented by self cannot swallow the dismiss.
+            [presenter dismissViewControllerAnimated:NO completion:notifyDone];
+        } else {
+            notifyDone();
+        }
+    };
+
+    if (UIAccessibilityIsReduceMotionEnabled() || CGRectIsEmpty(self.sourceMiniFrameInWindow)) {
+        [UIView animateWithDuration:0.20 animations:^{
             self.sheetView.alpha = 0.0;
             self.dimView.alpha = 0.0;
         } completion:^(BOOL finished) {
+            if (self.onMorphProgress) self.onMorphProgress(0.0);
             finish();
         }];
         return;
     }
 
-    CGFloat h = self.view.bounds.size.height;
-    CGFloat remaining = MAX(1.0, h - self.sheetView.transform.ty);
-    CGFloat relVel = fmax(0.0, fmin(8.0, velocity / remaining));
-    [UIView animateWithDuration:0.34
-                          delay:0.0
-         usingSpringWithDamping:0.94
-          initialSpringVelocity:relVel
-                        options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self.sheetView.transform = CGAffineTransformMakeTranslation(0.0, h);
-        self.sheetView.layer.cornerRadius = KyoSCScreenCornerRadius();
-        self.sheetView.alpha = 0.92;
-        self.dimView.alpha = 0.0;
-    } completion:^(BOOL finished) {
+    BOOL alreadyStarted = (self.morphFlyingCover != nil || self.morphCurrentProgress < 0.999);
+    if (!alreadyStarted) {
+        [self prepareInteractiveMorphForOpen:NO];
+        [self applyMorphProgress:1.0];
+    }
+
+    CGFloat h = MAX(1.0, self.view.bounds.size.height);
+    // Clamp <= 0 so dismissing never briefly bounces back upward if the user flicks slightly up on release.
+    CGFloat initVelT = fmin(0.0, -(velocity / (h * 0.78)));
+    [self animateMorphToProgress:0.0 initialVelocity:initVelT duration:0.42 completion:^(BOOL finished) {
         finish();
     }];
 }
@@ -847,7 +1153,12 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.artistButton.center = CGPointMake(CGRectGetMidX(self.baseArtistFrame), CGRectGetMidY(self.baseArtistFrame));
     self.likeButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
     self.likeButton.center = CGPointMake(w - padX - likeSide * 0.5, infoY + 26.0);
-    self.likeButton.layer.cornerRadius = likeSide * 0.5;
+    if (self.likeButton.subviews.firstObject != self.likeGlassView) {
+        [self.likeButton insertSubview:self.likeGlassView atIndex:0];
+    }
+    self.likeGlassView.frame = self.likeButton.bounds;
+    KyoSCShapeGlass(self.likeGlassView, likeSide * 0.5, YES);
+    self.likeGlyphView.frame = self.likeButton.bounds;
     BOOL showExplicit = !self.explicitBadgeView.hidden;
     CGFloat artistX = 0.0;
     if (showExplicit) {
@@ -888,6 +1199,10 @@ static const NSTimeInterval kLyricsOut = 0.16;
     if (!self.lyricsAnimating) {
         [self applyLyricsLayoutState];
     }
+    if (self.isTransitioning && !self.isDismissing && self.morphFromOpenCover && self.morphCurrentProgress < 0.05) {
+        [self measureMorphEndpointsForOpen:YES];
+        [self applyMorphProgress:self.morphCurrentProgress];
+    }
 }
 
 #pragma mark - Now playing refresh
@@ -926,22 +1241,15 @@ static const NSTimeInterval kLyricsOut = 0.16;
     self.playGlyphView.image = image;
 }
 
-- (UIImage *)placeholderArtworkImage {
-    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:72.0 weight:UIImageSymbolWeightLight];
-    return [UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg];
-}
-
 - (void)updateLikeButtonState:(BOOL)liked animated:(BOOL)animated {
     if (self.currentLikedState == liked && animated) return;
     self.currentLikedState = liked;
-    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *likeCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.5 weight:UIImageSymbolWeightMedium];
     NSString *sym = liked ? @"heart.fill" : @"heart";
     UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:likeCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    [self.likeButton setImage:img forState:UIControlStateNormal];
-    self.likeButton.tintColor = liked ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.90];
-    self.likeButton.backgroundColor = liked
-        ? [KyoSCAccentColor() colorWithAlphaComponent:0.20]
-        : [UIColor colorWithWhite:1.0 alpha:0.14];
+    self.likeGlyphView.image = img;
+    self.likeGlyphView.tintColor = liked ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.92];
+    KyoSCUpdateGlassTint(self.likeGlassView, YES, liked ? [KyoSCAccentColor() colorWithAlphaComponent:0.24] : [UIColor colorWithWhite:1.0 alpha:0.08]);
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
         CGAffineTransform base = self.lyricsOpen ? CGAffineTransformMakeTranslation(0.0, self.lyricsLikeShiftY) : CGAffineTransformIdentity;
         self.likeButton.transform = CGAffineTransformScale(base, 0.78, 0.78);
@@ -952,6 +1260,8 @@ static const NSTimeInterval kLyricsOut = 0.16;
 }
 
 - (void)refreshNowPlaying:(BOOL)animated {
+    if (self.inRefreshNowPlaying) return;
+    self.inRefreshNowPlaying = YES;
     [self ensureItemChangedObserver];
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
     id item = [bridge currentItem];
@@ -991,18 +1301,9 @@ static const NSTimeInterval kLyricsOut = 0.16;
     [self updateArtworkScaleForPlaying:playing animated:(animated || self.hasAnimatedArtworkScale)];
     self.hasAnimatedArtworkScale = YES;
 
-    [self updateLikeButtonState:[bridge effectiveIsLiked] animated:animated && !trackChanged];
-    [self updateUtilityState];
-    [self updateLyricsButtonStateAnimated:animated];
-    [self updateProgressUI];
-    [self updateFlowMotion];
-    if (trackChanged && self.lyricsOpen && KyoSCKaraokeLinesForTrack(trackKey) != nil) {
-        [self updateLyricsContentVisibility];
-    }
-
+    // Resolve and update artwork URL BEFORE calling updateProgressUI to avoid any re-entrancy.
     NSURL *artURL = [[KyoSCArtworkLoader sharedLoader] artworkURLForItem:item];
     if (trackChanged) {
-        // Never keep the previous track's artwork on screen after track changes.
         self.currentArtworkURL = nil;
         UIImage *cached = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedImageForURL:artURL] : nil;
         KyoSCArtworkPalette *cachedPalette = artURL ? [[KyoSCArtworkLoader sharedLoader] cachedPaletteForURL:artURL] : nil;
@@ -1010,7 +1311,7 @@ static const NSTimeInterval kLyricsOut = 0.16;
             self.artworkImageView.image = cached;
             [self applyFlowPalette:cachedPalette animated:animated];
         } else {
-            self.artworkImageView.image = [self placeholderArtworkImage];
+            self.artworkImageView.image = nil;
         }
     }
     if (artURL && ![artURL isEqual:self.currentArtworkURL]) {
@@ -1031,6 +1332,16 @@ static const NSTimeInterval kLyricsOut = 0.16;
             }
         }];
     }
+
+    [self updateLikeButtonState:[bridge effectiveIsLiked] animated:animated && !trackChanged];
+    [self updateUtilityState];
+    [self updateLyricsButtonStateAnimated:animated];
+    [self updateProgressUI];
+    [self updateFlowMotion];
+    if (trackChanged && self.lyricsOpen && KyoSCKaraokeLinesForTrack(trackKey) != nil) {
+        [self updateLyricsContentVisibility];
+    }
+    self.inRefreshNowPlaying = NO;
 }
 
 - (void)updateArtworkScaleForPlaying:(BOOL)playing animated:(BOOL)animated {
@@ -1337,11 +1648,34 @@ static const NSTimeInterval kLyricsOut = 0.16;
 }
 
 - (void)updateProgressUI {
+    if (self.isTransitioning || self.isDismissing) return;
     KyoSCPlaybackBridge *bridge = [KyoSCPlaybackBridge shared];
     NSString *liveKey = [bridge currentTrackKey];
     if (liveKey.length > 0 && ![liveKey isEqualToString:self.currentTrackKey]) {
         [self refreshNowPlaying:YES];
         return;
+    }
+    if (!self.currentArtworkURL && !self.inRefreshNowPlaying) {
+        id item = [bridge currentItem];
+        NSURL *lateURL = [[KyoSCArtworkLoader sharedLoader] artworkURLForItem:item];
+        if (lateURL) {
+            self.currentArtworkURL = lateURL;
+            NSString *expectedTrackKey = [self.currentTrackKey copy];
+            __weak typeof(self) weakSelf = self;
+            [[KyoSCArtworkLoader sharedLoader] loadImageForURL:lateURL completion:^(UIImage *image, KyoSCArtworkPalette *palette) {
+                if (![lateURL isEqual:weakSelf.currentArtworkURL] ||
+                    (expectedTrackKey.length > 0 && ![expectedTrackKey isEqualToString:weakSelf.currentTrackKey])) return;
+                [weakSelf applyFlowPalette:palette animated:YES];
+                if (image) {
+                    [UIView transitionWithView:weakSelf.artworkImageView
+                                      duration:0.28
+                                       options:UIViewAnimationOptionTransitionCrossDissolve
+                                    animations:^{
+                        weakSelf.artworkImageView.image = image;
+                    } completion:nil];
+                }
+            }];
+        }
     }
     BOOL playing = [self effectiveIsPlaying];
     [self updateArtworkScaleForPlaying:playing animated:YES];
@@ -1364,7 +1698,9 @@ static const NSTimeInterval kLyricsOut = 0.16;
 - (void)handleButtonDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.88); }
 - (void)handleButtonCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
 
-- (void)handleLikeTapped:(UIButton *)sender {
+- (void)handleLikeDown:(UIControl *)sender { KyoSCApplyPressScale(sender, YES, 0.88); }
+- (void)handleLikeCancel:(UIControl *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
+- (void)handleLikeTapped:(UIControl *)sender {
     KyoSCApplyPressScale(sender, NO, 1.0);
     [self.impactHaptic impactOccurred];
     [[KyoSCPlaybackBridge shared] toggleLike];
@@ -1501,63 +1837,122 @@ static const NSTimeInterval kLyricsOut = 0.16;
 #pragma mark - Gestures
 
 - (void)handleDismissPan:(UIPanGestureRecognizer *)gesture {
+    if (self.isDismissing) return;
     CGPoint tx = [gesture translationInView:self.view];
     CGPoint vel = [gesture velocityInView:self.view];
     CGFloat h = MAX(1.0, self.view.bounds.size.height);
-    CGFloat screenR = KyoSCScreenCornerRadius();
+    CGFloat span = h * 0.78;
 
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        if (self.onBeginDismiss) self.onBeginDismiss();
+        BOOL wasInOpenMorph = (self.isTransitioning && self.morphLink != nil);
+        [self stopMorphDisplayLink];
+        self.isTransitioning = YES;
+        self.flowLayer.moving = NO;
+        self.karaokeView.pausedForTransition = YES;
+        if (wasInOpenMorph) {
+            self.morphDragStartProgress = self.morphCurrentProgress;
+        } else {
+            self.morphDragStartProgress = 1.0;
+            self.morphCurrentProgress = 1.0;
+            [self prepareInteractiveMorphForOpen:NO];
+            [self applyMorphProgress:1.0];
+        }
     } else if (gesture.state == UIGestureRecognizerStateChanged) {
-        if (tx.y > 4.0 && self.onBeginDismiss) self.onBeginDismiss();
-        CGFloat dy = tx.y >= 0.0 ? tx.y : -(((-tx.y) * 120.0 * 0.35) / (120.0 + 0.35 * (-tx.y)));
-        CGFloat progress = fmax(0.0, fmin(1.0, dy / h));
-        self.sheetView.transform = CGAffineTransformMakeTranslation(0.0, dy);
-        self.sheetView.layer.cornerRadius = fmin(screenR, progress * 160.0);
-        self.dimView.alpha = 1.0 - progress * 0.85;
+        CGFloat t = fmin(1.0, fmax(0.0, self.morphDragStartProgress - (tx.y / span)));
+        [self applyMorphProgress:t];
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
-        CGFloat projected = tx.y + KyoSCProjectMomentum(vel.y, 0.998);
-        if (projected > h * 0.28 || vel.y > 900.0) {
+        CGFloat projectedDrag = tx.y + KyoSCProjectMomentum(vel.y, 0.996);
+        CGFloat projectedT = self.morphDragStartProgress - (projectedDrag / span);
+        BOOL shouldDismiss = (gesture.state == UIGestureRecognizerStateEnded) &&
+                             (projectedT < 0.72 || vel.y > 720.0);
+        if (shouldDismiss) {
             [self dismissPlayerWithVelocity:vel.y completion:nil];
         } else {
-            KyoSCSpringAnimate(0.88, 0.38, ^{
-                self.sheetView.transform = CGAffineTransformIdentity;
-                self.sheetView.layer.cornerRadius = 0.0;
-                self.dimView.alpha = 1.0;
-            }, nil);
+            CGFloat initVelT = -(vel.y / span);
+            __weak typeof(self) weakSelf = self;
+            [self animateMorphToProgress:1.0 initialVelocity:initVelT duration:0.38 completion:^(BOOL finished) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self) return;
+                [self finishInteractiveMorphAtFull:YES];
+                self.isTransitioning = NO;
+                self.karaokeView.pausedForTransition = NO;
+                [self updateProgressUI];
+                [self updateFlowMotion];
+            }];
         }
     }
 }
 
+- (void)animateArtworkSlideWithDirection:(NSInteger)direction {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    CGFloat dir = (direction < 0) ? -1.0 : 1.0; // +1 next: exits left, enters right
+    UIView *snap = [self.artworkImageView snapshotViewAfterScreenUpdates:NO];
+    if (snap) {
+        snap.bounds = self.artworkImageView.bounds;
+        snap.center = self.artworkImageView.center;
+        snap.transform = self.artworkImageView.transform;
+        snap.layer.cornerRadius = self.artworkImageView.layer.cornerRadius;
+        snap.layer.cornerCurve = kCACornerCurveContinuous;
+        snap.clipsToBounds = YES;
+        [self.contentView insertSubview:snap belowSubview:self.artworkImageView];
+        [UIView animateWithDuration:0.28 delay:0.0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            snap.transform = CGAffineTransformConcat(
+                CGAffineTransformMakeScale(0.90, 0.90),
+                CGAffineTransformMakeTranslation(-dir * self.view.bounds.size.width * 0.65, 0.0));
+            snap.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            [snap removeFromSuperview];
+        }];
+    }
+    CGFloat s = [self restingArtworkScale];
+    [self.artworkImageView.layer removeAllAnimations];
+    [self.artworkShadowPlate.layer removeAllAnimations];
+    self.artworkImageView.transform = CGAffineTransformConcat(
+        CGAffineTransformMakeScale(s * 0.92, s * 0.92),
+        CGAffineTransformMakeTranslation(dir * 72.0, 0.0));
+    self.artworkShadowPlate.transform = self.artworkImageView.transform;
+    self.artworkImageView.alpha = 0.0;
+    self.artworkShadowPlate.alpha = 0.0;
+    KyoSCSpringAnimate(1.0, 0.42, ^{
+        CGAffineTransform t = CGAffineTransformMakeScale(s, s);
+        self.artworkImageView.transform = t;
+        self.artworkShadowPlate.transform = t;
+        self.artworkImageView.alpha = 1.0;
+        self.artworkShadowPlate.alpha = 1.0;
+    }, nil);
+}
+
 - (void)handleArtworkPan:(UIPanGestureRecognizer *)gesture {
-    if (self.lyricsOpen || self.lyricsAnimating) return;
-    CGPoint tx = [gesture translationInView:self.sheetView];
-    CGPoint vel = [gesture velocityInView:self.sheetView];
-    if (gesture.state == UIGestureRecognizerStateChanged) {
-        CGFloat d = 140.0;
-        CGFloat rx = (tx.x * d * 0.55) / (d + 0.55 * fabs(tx.x));
-        self.artworkImageView.transform = CGAffineTransformConcat(
-            CGAffineTransformMakeScale(self.currentArtworkPlayingState ? 1.0 : kPausedArtworkScale,
-                                       self.currentArtworkPlayingState ? 1.0 : kPausedArtworkScale),
+    if (self.lyricsOpen || self.lyricsAnimating || self.isTransitioning || self.isDismissing) return;
+    CGPoint tx = [gesture translationInView:self.view];
+    CGPoint vel = [gesture velocityInView:self.view];
+    CGFloat s = [self restingArtworkScale];
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        [self.artworkImageView.layer removeAllAnimations];
+        [self.artworkShadowPlate.layer removeAllAnimations];
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        CGFloat d = 160.0;
+        CGFloat rx = (tx.x * d * 0.68) / (d + 0.68 * fabs(tx.x));
+        CGAffineTransform t = CGAffineTransformConcat(
+            CGAffineTransformMakeScale(s, s),
             CGAffineTransformMakeTranslation(rx, 0.0));
-        self.artworkShadowPlate.transform = self.artworkImageView.transform;
+        self.artworkImageView.transform = t;
+        self.artworkShadowPlate.transform = t;
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
         CGFloat projected = tx.x + KyoSCProjectMomentum(vel.x, 0.99);
-        if (projected < -140.0) {
+        if (gesture.state == UIGestureRecognizerStateEnded && (projected < -110.0 || projected > 110.0)) {
+            BOOL goNext = (projected < 0.0);
             [self.impactHaptic impactOccurred];
-            [[KyoSCPlaybackBridge shared] playNext];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [self refreshNowPlaying:YES];
+            [self animateArtworkSlideWithDirection:(goNext ? 1 : -1)];
+            if (goNext) [[KyoSCPlaybackBridge shared] playNext];
+            else [[KyoSCPlaybackBridge shared] playPrevious];
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf refreshNowPlaying:YES];
             });
-        } else if (projected > 140.0) {
-            [self.impactHaptic impactOccurred];
-            [[KyoSCPlaybackBridge shared] playPrevious];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [self refreshNowPlaying:YES];
-            });
+            return;
         }
-        CGFloat s = self.currentArtworkPlayingState ? 1.0 : kPausedArtworkScale;
-        KyoSCSpringAnimate(0.84, 0.36, ^{
+        KyoSCSpringAnimate(1.0, 0.36, ^{
             CGAffineTransform t = CGAffineTransformMakeScale(s, s);
             self.artworkImageView.transform = t;
             self.artworkShadowPlate.transform = t;

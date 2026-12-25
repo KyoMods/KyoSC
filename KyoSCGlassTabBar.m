@@ -20,7 +20,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @implementation KyoSCSystemTabBar
 @end
 
-@interface KyoSCGlassDockView () <UITabBarDelegate>
+@interface KyoSCGlassDockView () <UITabBarDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *tabBarHost;
 @property (nonatomic, strong) KyoSCSystemTabBar *systemTabBar;
 @property (nonatomic, strong) NSArray<UITabBarItem *> *sourceItems;
@@ -52,6 +52,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @property (nonatomic, assign) BOOL currentLikedState;
 @property (nonatomic, assign) NSInteger pendingSlideDirection; // +1 next (slide left), -1 prev (slide right)
 @property (nonatomic, assign) CFTimeInterval pendingSlideUntil;
+@property (nonatomic, assign) BOOL miniPanTriggeredExpand;
 @end
 
 @implementation KyoSCGlassDockView
@@ -122,9 +123,6 @@ static const CGFloat kStockTabRowHeight = 49.0;
     _miniArtwork.layer.cornerRadius = 20.0;
     _miniArtwork.layer.cornerCurve = kCACornerCurveContinuous;
     _miniArtwork.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    _miniArtwork.image = [UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg];
-    _miniArtwork.tintColor = [UIColor colorWithWhite:1.0 alpha:0.60];
     [_miniContentContainer addSubview:_miniArtwork];
 
     _miniTitleLabel = [[UILabel alloc] init];
@@ -184,10 +182,23 @@ static const CGFloat kStockTabRowHeight = 49.0;
     [_miniProgressTrack addSubview:_miniProgressFill];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleMiniTap:)];
+    tap.cancelsTouchesInView = YES;
     [_miniContentContainer addGestureRecognizer:tap];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMiniPan:)];
+    pan.delegate = self;
     [_miniContentContainer addGestureRecognizer:pan];
+    [tap requireGestureRecognizerToFail:pan];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if ([gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
+        UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
+        CGPoint vel = [pan velocityInView:self.miniPlayerView];
+        // Allow horizontal skip OR deliberate upward pull to expand player.
+        return fabs(vel.x) > 10.0 || vel.y < -40.0;
+    }
+    return YES;
 }
 
 - (BOOL)effectiveIsPlaying {
@@ -367,7 +378,26 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 - (void)setMiniPlayerContentHidden:(BOOL)hidden {
-    self.miniPlayerView.alpha = hidden ? 0.0 : (self.miniPlayerVisible ? 1.0 : 0.0);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        [self.miniPlayerView.layer removeAllAnimations];
+        self.miniPlayerView.alpha = hidden ? 0.0 : (self.miniPlayerVisible ? 1.0 : 0.0);
+    }];
+    [CATransaction commit];
+}
+
+- (void)setMiniPlayerMorphAlpha:(CGFloat)alpha {
+    if (!self.miniPlayerVisible) return;
+    CGFloat clamped = fmax(0.0, fmin(1.0, alpha));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        [self.miniPlayerView.layer removeAllAnimations];
+        self.miniPlayerView.hidden = NO;
+        self.miniPlayerView.alpha = clamped;
+    }];
+    [CATransaction commit];
 }
 
 #pragma mark - Layout
@@ -533,7 +563,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
     self.miniTitleLabel.alpha = 0.0;
     self.miniArtistLabel.alpha = 0.0;
 
-    KyoSCSpringAnimate(0.86, 0.36, ^{
+    KyoSCSpringAnimate(1.0, 0.36, ^{
         self.miniArtwork.transform = CGAffineTransformIdentity;
         self.miniTitleLabel.transform = CGAffineTransformIdentity;
         self.miniArtistLabel.transform = CGAffineTransformIdentity;
@@ -713,7 +743,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
             if (cachedPalette.primaryColor) self.accentColor = cachedPalette.primaryColor;
         } else {
             self.loadedArtworkImage = nil;
-            self.miniArtwork.image = [self placeholderArtworkImage];
+            self.miniArtwork.image = nil;
         }
         if (!isInitialTrack) {
             [self animateTrackSwapWithDirection:slideDir snapshotView:oldSnapshot];
@@ -780,6 +810,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 - (void)handleMiniTap:(UITapGestureRecognizer *)gesture {
+    if (!self.miniPlayerVisible || self.miniPlayerView.hidden || self.miniPlayerView.alpha < 0.35) return;
     [self.impactHaptic impactOccurred];
     [self.delegate glassDockDidTapMiniPlayer:self
                          sourceFrameInWindow:[self miniPlayerFrameInWindow]
@@ -788,51 +819,68 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 - (void)handleMiniPan:(UIPanGestureRecognizer *)gesture {
+    if (!self.miniPlayerVisible || self.miniPlayerView.hidden || self.miniPlayerView.alpha < 0.35) return;
     CGPoint tx = [gesture translationInView:self.miniPlayerView];
     CGPoint vel = [gesture velocityInView:self.miniPlayerView];
-    if (fabs(vel.y) > fabs(vel.x) * 1.4 && gesture.state == UIGestureRecognizerStateBegan && vel.y < -80.0) {
-        [gesture setState:UIGestureRecognizerStateCancelled];
-        [self.delegate glassDockDidTapMiniPlayer:self
-                             sourceFrameInWindow:[self miniPlayerFrameInWindow]
-                            artworkFrameInWindow:[self miniArtworkFrameInWindow]
-                                         artwork:self.loadedArtworkImage];
-        return;
-    }
-    if (gesture.state == UIGestureRecognizerStateChanged) {
-        CGFloat d = 64.0;
-        CGFloat rubber = (tx.x * d * 0.55) / (d + 0.55 * fabs(tx.x));
-        self.miniArtwork.transform = CGAffineTransformMakeTranslation(rubber * 0.65, 0.0);
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.miniPanTriggeredExpand = NO;
+        [self.miniArtwork.layer removeAllAnimations];
+        [self.miniTitleLabel.layer removeAllAnimations];
+        [self.miniArtistLabel.layer removeAllAnimations];
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        if (self.miniPanTriggeredExpand) return;
+        if (tx.y < -36.0 && fabs(tx.y) > fabs(tx.x) * 1.25) {
+            self.miniPanTriggeredExpand = YES;
+            [gesture setState:UIGestureRecognizerStateCancelled];
+            [self.impactHaptic impactOccurred];
+            [self.delegate glassDockDidTapMiniPlayer:self
+                                 sourceFrameInWindow:[self miniPlayerFrameInWindow]
+                                artworkFrameInWindow:[self miniArtworkFrameInWindow]
+                                             artwork:self.loadedArtworkImage];
+            KyoSCSpringAnimate(1.0, 0.28, ^{
+                self.miniArtwork.transform = CGAffineTransformIdentity;
+                self.miniTitleLabel.transform = CGAffineTransformIdentity;
+                self.miniArtistLabel.transform = CGAffineTransformIdentity;
+            }, nil);
+            return;
+        }
+        // Subtle direct 1:1 follow with soft edge resistance (no twitchy rubber snap).
+        CGFloat d = 88.0;
+        CGFloat rubber = (tx.x * d * 0.65) / (d + 0.65 * fabs(tx.x));
+        self.miniArtwork.transform = CGAffineTransformMakeTranslation(rubber * 0.72, 0.0);
         self.miniTitleLabel.transform = CGAffineTransformMakeTranslation(rubber, 0.0);
         self.miniArtistLabel.transform = CGAffineTransformMakeTranslation(rubber, 0.0);
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
-        CGFloat projected = tx.x + KyoSCProjectMomentum(vel.x, 0.99);
-        if (projected < -110.0) {
-            [self.impactHaptic impactOccurred];
-            NSString *beforeKey = [self.lastTrackKey copy];
-            self.pendingSlideDirection = 1;
-            self.pendingSlideUntil = CACurrentMediaTime() + 1.5;
-            [[KyoSCPlaybackBridge shared] playNext];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [self refreshPlaybackState];
-                if ([self.lastTrackKey isEqualToString:beforeKey]) {
-                    KyoSCSpringAnimate(0.84, 0.30, ^{
-                        self.miniArtwork.transform = CGAffineTransformIdentity;
-                        self.miniTitleLabel.transform = CGAffineTransformIdentity;
-                        self.miniArtistLabel.transform = CGAffineTransformIdentity;
-                    }, nil);
-                }
-            });
+        if (self.miniPanTriggeredExpand) {
+            self.miniPanTriggeredExpand = NO;
             return;
-        } else if (projected > 110.0) {
+        }
+        if (gesture.state == UIGestureRecognizerStateEnded && tx.y < -28.0 && vel.y < -220.0 && fabs(vel.y) > fabs(vel.x)) {
+            [self.impactHaptic impactOccurred];
+            [self.delegate glassDockDidTapMiniPlayer:self
+                                 sourceFrameInWindow:[self miniPlayerFrameInWindow]
+                                artworkFrameInWindow:[self miniArtworkFrameInWindow]
+                                             artwork:self.loadedArtworkImage];
+            KyoSCSpringAnimate(1.0, 0.30, ^{
+                self.miniArtwork.transform = CGAffineTransformIdentity;
+                self.miniTitleLabel.transform = CGAffineTransformIdentity;
+                self.miniArtistLabel.transform = CGAffineTransformIdentity;
+            }, nil);
+            return;
+        }
+        CGFloat projected = tx.x + KyoSCProjectMomentum(vel.x, 0.99);
+        if (gesture.state == UIGestureRecognizerStateEnded && (projected < -85.0 || projected > 85.0)) {
+            BOOL goNext = (projected < 0.0);
             [self.impactHaptic impactOccurred];
             NSString *beforeKey = [self.lastTrackKey copy];
-            self.pendingSlideDirection = -1;
+            self.pendingSlideDirection = goNext ? 1 : -1;
             self.pendingSlideUntil = CACurrentMediaTime() + 1.5;
-            [[KyoSCPlaybackBridge shared] playPrevious];
+            if (goNext) [[KyoSCPlaybackBridge shared] playNext];
+            else [[KyoSCPlaybackBridge shared] playPrevious];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [self refreshPlaybackState];
                 if ([self.lastTrackKey isEqualToString:beforeKey]) {
-                    KyoSCSpringAnimate(0.84, 0.30, ^{
+                    KyoSCSpringAnimate(1.0, 0.32, ^{
                         self.miniArtwork.transform = CGAffineTransformIdentity;
                         self.miniTitleLabel.transform = CGAffineTransformIdentity;
                         self.miniArtistLabel.transform = CGAffineTransformIdentity;
@@ -841,7 +889,8 @@ static const CGFloat kStockTabRowHeight = 49.0;
             });
             return;
         }
-        KyoSCSpringAnimate(0.84, 0.34, ^{
+        // Chroma SGRMotionLayout: critically damped (1.0), zero overshoot.
+        KyoSCSpringAnimate(1.0, 0.34, ^{
             self.miniArtwork.transform = CGAffineTransformIdentity;
             self.miniTitleLabel.transform = CGAffineTransformIdentity;
             self.miniArtistLabel.transform = CGAffineTransformIdentity;

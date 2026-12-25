@@ -182,6 +182,8 @@ static void KyoSCDumpTabVC(_TtC10SoundCloud20RootTabBarController *root, NSUInte
 @interface KyoSCGlassDockCoordinator : NSObject <KyoSCGlassDockDelegate>
 @property (nonatomic, weak) _TtC10SoundCloud20RootTabBarController *rootController;
 @property (nonatomic, strong) KyoSCGlassDockView *dockView;
+@property (nonatomic, weak) KyoSCGlassPlayerViewController *activePlayerVC;
+@property (nonatomic, assign) BOOL isPresentingPlayer;
 @property (nonatomic, assign) BOOL soundCloudWantsTabBar;
 @property (nonatomic, assign) BOOL soundCloudWantsMiniPlayer;
 @property (nonatomic, assign) NSUInteger loggedMiniHierarchy;
@@ -263,24 +265,56 @@ static void KyoSCDumpTabVC(_TtC10SoundCloud20RootTabBarController *root, NSUInte
     [self.dockView refreshPlaybackState];
 }
 
+- (BOOL)hasActiveGlassPlayerFromRoot:(UIViewController *)root {
+    if (self.isPresentingPlayer) return YES;
+    KyoSCGlassPlayerViewController *active = self.activePlayerVC;
+    if (active && (active.viewIfLoaded.window != nil || active.isBeingPresented || active.isBeingDismissed)) {
+        return YES;
+    }
+    UIViewController *cur = root;
+    NSUInteger hops = 0;
+    while (cur && hops < 16) {
+        if ([cur isKindOfClass:[KyoSCGlassPlayerViewController class]]) {
+            return YES;
+        }
+        cur = cur.presentedViewController;
+        hops++;
+    }
+    return NO;
+}
+
 - (void)presentLiquidGlassPlayerFromFrame:(CGRect)sourceFrame
                              artworkFrame:(CGRect)artworkFrame
                                   artwork:(nullable UIImage *)artwork {
     _TtC10SoundCloud20RootTabBarController *root = self.rootController ?: gKyoSCRootTabBar;
     if (!root) return;
-    if (root.presentedViewController && [root.presentedViewController isKindOfClass:[KyoSCGlassPlayerViewController class]]) {
+    if ([self hasActiveGlassPlayerFromRoot:root]) {
         return;
     }
     KyoSCGlassPlayerViewController *playerVC = [[KyoSCGlassPlayerViewController alloc] init];
     playerVC.sourceMiniFrameInWindow = sourceFrame;
     playerVC.sourceArtworkFrameInWindow = artworkFrame;
     playerVC.sourceArtworkImage = artwork;
+    self.isPresentingPlayer = YES;
+    self.activePlayerVC = playerVC;
     __weak typeof(self) weakSelf = self;
-    playerVC.onBeginDismiss = ^{
-        [weakSelf.dockView setMiniPlayerContentHidden:NO];
+    __weak _TtC10SoundCloud20RootTabBarController *weakRoot = root;
+    playerVC.onMorphProgress = ^(CGFloat t) {
+        // Exact Chroma PlayerMorph.x curve: mini-player fades seamlessly out/in between t=0.0 and t=0.25.
+        CGFloat x = fmin(1.0, fmax(0.0, t / 0.25));
+        CGFloat eased = x * x * (3.0 - 2.0 * x);
+        [weakSelf.dockView setMiniPlayerMorphAlpha:(1.0 - eased)];
     };
+    playerVC.onBeginDismiss = nil;
     playerVC.onDismiss = ^{
-        [weakSelf.dockView setMiniPlayerContentHidden:NO];
+        weakSelf.isPresentingPlayer = NO;
+        weakSelf.activePlayerVC = nil;
+        if (weakRoot) {
+            objc_setAssociatedObject(weakRoot, kKyoSCPlayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [UIView performWithoutAnimation:^{
+            [weakSelf.dockView setMiniPlayerContentHidden:NO];
+        }];
         [weakSelf.dockView refreshPlaybackState];
     };
     playerVC.onRequestNativePlayer = ^{
@@ -296,12 +330,14 @@ static void KyoSCDumpTabVC(_TtC10SoundCloud20RootTabBarController *root, NSUInte
         [[KyoSCPlaybackBridge shared] openArtistProfile];
     };
     objc_setAssociatedObject(root, kKyoSCPlayerKey, playerVC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [self.dockView setMiniPlayerContentHidden:YES];
+    // Do NOT hide mini-player prematurely before playerVC's viewWillAppear places the morph card!
     UIViewController *presenter = root;
     while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
         presenter = presenter.presentedViewController;
     }
-    [presenter presentViewController:playerVC animated:NO completion:nil];
+    [presenter presentViewController:playerVC animated:NO completion:^{
+        weakSelf.isPresentingPlayer = NO;
+    }];
 }
 
 #pragma mark - KyoSCGlassDockDelegate
