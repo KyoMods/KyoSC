@@ -1,0 +1,306 @@
+#import "KyoSCSettings.h"
+#import "KyoSCGlass.h"
+#import "KyoSCLyrics.h"
+
+NSNotificationName const KyoSCSettingsDidChangeNotification = @"kyosc.settings.didChange";
+
+NSString * const KyoSCKeyGlassEnabled        = @"kyosc.glass.enabled";
+NSString * const KyoSCKeyHomeGlassEnabled    = @"kyosc.glass.homeEnabled";
+NSString * const KyoSCKeyLibraryGlassEnabled = @"kyosc.glass.libraryEnabled";
+NSString * const KyoSCKeyHideUpsells         = @"kyosc.hideUpsells";
+NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
+
+@implementation KyoSCSettings
+
++ (BOOL)boolForKey:(NSString *)key defaultValue:(BOOL)def {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if ([d objectForKey:key] == nil) return def;
+    return [d boolForKey:key];
+}
+
++ (BOOL)glassEnabled        { return [self boolForKey:KyoSCKeyGlassEnabled defaultValue:YES]; }
++ (BOOL)homeGlassEnabled    { return [self boolForKey:KyoSCKeyHomeGlassEnabled defaultValue:YES]; }
++ (BOOL)libraryGlassEnabled { return [self boolForKey:KyoSCKeyLibraryGlassEnabled defaultValue:YES]; }
++ (BOOL)hideUpsells         { return [self boolForKey:KyoSCKeyHideUpsells defaultValue:YES]; }
++ (BOOL)showExplicitBadge   { return [self boolForKey:KyoSCKeyShowExplicitBadge defaultValue:YES]; }
+
++ (void)setBool:(BOOL)value forKey:(NSString *)key {
+    [[NSUserDefaults standardUserDefaults] setBool:value forKey:key];
+    [[NSNotificationCenter defaultCenter] postNotificationName:KyoSCSettingsDidChangeNotification object:nil];
+}
+
++ (UIViewController * _Nullable)topViewController {
+    UIWindow *win = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            for (UIWindow *w in ws.windows) {
+                if (w.isKeyWindow) { win = w; break; }
+            }
+            if (!win) win = ws.windows.firstObject;
+        }
+    }
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
++ (void)presentFromViewController:(nullable UIViewController *)presenter {
+    UIViewController *host = presenter ?: [self topViewController];
+    if (!host) return;
+    if ([host isKindOfClass:[KyoSCSettingsViewController class]]) return;
+    KyoSCSettingsViewController *vc = [[KyoSCSettingsViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (@available(iOS 16.0, *)) {
+        nav.sheetPresentationController.prefersGrabberVisible = YES;
+        nav.sheetPresentationController.preferredCornerRadius = 32.0;
+    }
+    [host presentViewController:nav animated:YES completion:nil];
+}
+
+@end
+
+#pragma mark - Settings Table Model & Cell
+
+@interface KyoSCSettingRow : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy, nullable) NSString *subtitle;
+@property (nonatomic, assign) BOOL isDisclosure;
+@property (nonatomic, copy, nullable) BOOL (^getter)(void);
+@property (nonatomic, copy, nullable) void (^setter)(BOOL on);
+@property (nonatomic, copy, nullable) NSString * (^valueText)(void);
+@property (nonatomic, copy, nullable) void (^onTap)(void);
+@end
+
+@implementation KyoSCSettingRow
+@end
+
+@interface KyoSCSettingSection : NSObject
+@property (nonatomic, copy, nullable) NSString *header;
+@property (nonatomic, copy, nullable) NSString *footer;
+@property (nonatomic, strong) NSArray<KyoSCSettingRow *> *rows;
+@end
+
+@implementation KyoSCSettingSection
+@end
+
+@interface KyoSCSwitchCell : UITableViewCell
+@property (nonatomic, strong, readonly) UISwitch *toggleSwitch;
+@property (nonatomic, copy, nullable) void (^onToggle)(BOOL on);
+@end
+
+@implementation KyoSCSwitchCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        _toggleSwitch = [[UISwitch alloc] init];
+        _toggleSwitch.onTintColor = KyoSCAccentColor();
+        [_toggleSwitch addTarget:self action:@selector(handleValueChanged:) forControlEvents:UIControlEventValueChanged];
+        self.accessoryView = _toggleSwitch;
+    }
+    return self;
+}
+
+- (void)handleValueChanged:(UISwitch *)sender {
+    if (self.onToggle) {
+        self.onToggle(sender.isOn);
+    }
+}
+
+@end
+
+#pragma mark - KyoSCSettingsViewController
+
+@interface KyoSCSettingsViewController () <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) NSArray<KyoSCSettingSection *> *sections;
+@end
+
+@implementation KyoSCSettingsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.backgroundColor = [UIColor blackColor];
+    self.title = @"KyoSC Settings";
+
+    UINavigationBarAppearance *std = [[UINavigationBarAppearance alloc] init];
+    [std configureWithOpaqueBackground];
+    std.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
+    std.shadowColor = [UIColor separatorColor];
+    std.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
+
+    UINavigationBarAppearance *edge = [[UINavigationBarAppearance alloc] init];
+    [edge configureWithTransparentBackground];
+    edge.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
+
+    self.navigationController.navigationBar.standardAppearance = std;
+    self.navigationController.navigationBar.scrollEdgeAppearance = edge;
+    self.navigationController.navigationBar.tintColor = [UIColor whiteColor];
+
+    UIBarButtonItem *closeItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(handleClose)];
+    self.navigationItem.rightBarButtonItem = closeItem;
+
+    [self buildSections];
+
+    _tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    _tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _tableView.backgroundColor = [UIColor blackColor];
+    _tableView.separatorColor = [UIColor separatorColor];
+    _tableView.rowHeight = UITableViewAutomaticDimension;
+    _tableView.estimatedRowHeight = 56.0;
+    _tableView.dataSource = self;
+    _tableView.delegate = self;
+    [_tableView registerClass:[KyoSCSwitchCell class] forCellReuseIdentifier:@"switch"];
+    [self.view addSubview:_tableView];
+
+}
+
+- (void)handleClose {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (KyoSCSettingRow *)switchRowWithTitle:(NSString *)title
+                               subtitle:(nullable NSString *)subtitle
+                                 getter:(BOOL (^)(void))getter
+                                 setter:(void (^)(BOOL on))setter {
+    KyoSCSettingRow *row = [[KyoSCSettingRow alloc] init];
+    row.title = title;
+    row.subtitle = subtitle;
+    row.getter = getter;
+    row.setter = setter;
+    return row;
+}
+
+- (void)buildSections {
+    KyoSCSettingSection *appearance = [[KyoSCSettingSection alloc] init];
+    appearance.header = @"Appearance";
+    appearance.footer = @"Some layout changes apply after reopening a screen.";
+    appearance.rows = @[
+        [self switchRowWithTitle:@"Native Liquid Glass"
+                        subtitle:@"Use UIGlassEffect on bars and controls"
+                          getter:^BOOL { return [KyoSCSettings glassEnabled]; }
+                          setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyGlassEnabled]; }],
+        [self switchRowWithTitle:@"Home Glass Cards"
+                        subtitle:@"Your likes banner and shortcut tiles"
+                          getter:^BOOL { return [KyoSCSettings homeGlassEnabled]; }
+                          setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyHomeGlassEnabled]; }],
+        [self switchRowWithTitle:@"Library Glass Card"
+                        subtitle:@"Grouped rows in Library"
+                          getter:^BOOL { return [KyoSCSettings libraryGlassEnabled]; }
+                          setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyLibraryGlassEnabled]; }],
+        [self switchRowWithTitle:@"Hide Ads & Upsells"
+                        subtitle:@"Remove Listen Ad-Free, Go+ trials and subscribe prompts"
+                          getter:^BOOL { return [KyoSCSettings hideUpsells]; }
+                          setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyHideUpsells]; }],
+    ];
+
+    KyoSCSettingSection *player = [[KyoSCSettingSection alloc] init];
+    player.header = @"Player & Lyrics";
+    player.rows = @[
+        [self switchRowWithTitle:@"Explicit Badge"
+                        subtitle:@"Show E badge before artist name"
+                          getter:^BOOL { return [KyoSCSettings showExplicitBadge]; }
+                          setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyShowExplicitBadge]; }],
+        [self switchRowWithTitle:@"Simulate Word Timing"
+                        subtitle:@"Word-by-word sweep for line-synced lyrics"
+                          getter:^BOOL { return KyoSCLyricsSimulateWordsEnabled(); }
+                          setter:^(BOOL on) { KyoSCSetLyricsSimulateWordsEnabled(on); }],
+        [self switchRowWithTitle:@"Show Source Credit"
+                        subtitle:@"Display lyrics provider below lines"
+                          getter:^BOOL { return KyoSCLyricsCreditEnabled(); }
+                          setter:^(BOOL on) { KyoSCSetLyricsCreditEnabled(on); }],
+    ];
+
+    NSMutableArray<KyoSCSettingRow *> *providerRows = [NSMutableArray array];
+    for (KyoSCLyricsProvider *p in KyoSCLyricsAllProviders()) {
+        NSString *key = [p.key copy];
+        [providerRows addObject:[self switchRowWithTitle:p.name
+                                                subtitle:p.detail
+                                                  getter:^BOOL { return KyoSCLyricsProviderEnabled(key); }
+                                                  setter:^(BOOL on) {
+            KyoSCLyricsSetProviderEnabled(key, on);
+            KyoSCLyricsReloadCurrent();
+        }]];
+    }
+    KyoSCSettingSection *providers = [[KyoSCSettingSection alloc] init];
+    providers.header = @"Lyrics Services";
+    providers.rows = providerRows;
+
+    providers.footer = @"KyoSC";
+
+    self.sections = @[appearance, player, providers];
+}
+
+#pragma mark - UITableViewDataSource
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return (NSInteger)self.sections.count;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.sections[(NSUInteger)section].rows.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sections[(NSUInteger)section].header;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return self.sections[(NSUInteger)section].footer;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    KyoSCSettingRow *row = self.sections[(NSUInteger)indexPath.section].rows[(NSUInteger)indexPath.row];
+    if (row.isDisclosure) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"value"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"value"];
+            cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        UIListContentConfiguration *cfg = [UIListContentConfiguration valueCellConfiguration];
+        cfg.text = row.title;
+        cfg.textProperties.color = [UIColor labelColor];
+        cfg.textProperties.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
+        cfg.secondaryText = row.valueText ? row.valueText() : nil;
+        cfg.secondaryTextProperties.color = [UIColor secondaryLabelColor];
+        cfg.secondaryTextProperties.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        cell.contentConfiguration = cfg;
+        return cell;
+    }
+
+    KyoSCSwitchCell *cell = [tableView dequeueReusableCellWithIdentifier:@"switch" forIndexPath:indexPath];
+    UIListContentConfiguration *cfg = [UIListContentConfiguration subtitleCellConfiguration];
+    cfg.text = row.title;
+    cfg.textProperties.color = [UIColor labelColor];
+    cfg.textProperties.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
+    cfg.secondaryText = row.subtitle;
+    cfg.secondaryTextProperties.color = [UIColor secondaryLabelColor];
+    cfg.secondaryTextProperties.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    cfg.secondaryTextProperties.numberOfLines = 2;
+    cfg.textToSecondaryTextVerticalPadding = 2.0;
+    cell.contentConfiguration = cfg;
+    cell.toggleSwitch.on = row.getter ? row.getter() : NO;
+    cell.onToggle = row.setter;
+    return cell;
+}
+
+#pragma mark - UITableViewDelegate
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    KyoSCSettingRow *row = self.sections[(NSUInteger)indexPath.section].rows[(NSUInteger)indexPath.row];
+    if (row.onTap) {
+        row.onTap();
+    }
+}
+
+@end

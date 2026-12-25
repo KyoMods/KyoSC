@@ -2,6 +2,7 @@
 #import "KyoSCGlass.h"
 #import "KyoSCLyrics.h"
 #import "KyoSCKaraokeView.h"
+#import "KyoSCSettings.h"
 #import <AVKit/AVKit.h>
 #import <math.h>
 
@@ -1292,7 +1293,7 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
         NSForegroundColorAttributeName: [UIColor whiteColor],
     }];
     self.artistLabel.text = artist;
-    self.explicitBadgeView.hidden = ![bridge isCurrentTrackExplicit];
+    self.explicitBadgeView.hidden = !([KyoSCSettings showExplicitBadge] && [bridge isCurrentTrackExplicit]);
     self.contextLabel.text = artist.length > 0 ? artist : @"SoundCloud";
     [self.view setNeedsLayout];
 
@@ -1554,6 +1555,13 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { completion(@[]); return; }
         NSMutableArray<UIMenuElement *> *top = [NSMutableArray array];
+
+        [top addObject:[UIAction actionWithTitle:@"KyoSC Settings"
+                                           image:[UIImage systemImageNamed:@"slider.horizontal.3"]
+                                      identifier:nil
+                                         handler:^(UIAction *action) {
+            [KyoSCSettings presentFromViewController:self];
+        }]];
 
         [top addObject:[UIAction actionWithTitle:@"Comments"
                                            image:[UIImage systemImageNamed:@"bubble.left"]

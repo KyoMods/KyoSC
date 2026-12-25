@@ -8,6 +8,7 @@
 #import <string.h>
 #import "KyoSCChromaTheme.h"
 #import "KyoSCGlass.h"
+#import "KyoSCSettings.h"
 
 // Chroma AMOLED palette and edge glow effect (Apple Music-style).
 // Turns SoundCloud's dark grey base canvas (#121212..#1A1A1A) into pure OLED black (#000000),
@@ -116,13 +117,6 @@ static CGColorRef KyoSCGlassFillWhitePlay(void) {
     return c;
 }
 
-static CGColorRef KyoSCGlassRimSubtle(void) {
-    static CGColorRef c = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ c = CGColorCreateGenericGray(1.0, 0.22); });
-    return c;
-}
-
 static CGColorRef KyoSCGlassRimPill(void) {
     static CGColorRef c = NULL;
     static dispatch_once_t once;
@@ -210,7 +204,21 @@ static BOOL KyoSCIsInsideHostingScroll(CALayer *layer) {
     return NO;
 }
 
-static int gKyoSCArtLogCount = 0;
+static BOOL KyoSCShouldPreserveLayerColor(CALayer *layer);
+
+static BOOL KyoSCIsCoverBorderOverlay(CALayer *layer) {
+    if (!layer || KyoSCShouldPreserveLayerColor(layer)) return NO;
+    CGRect b = layer.bounds;
+    CGFloat w = b.size.width;
+    CGFloat h = b.size.height;
+    if (w < 34.0 || w > 260.0 || h < 34.0 || h > 260.0) return NO;
+    if (layer.cornerRadius >= h * 0.42 && w <= 58.0) return NO; // keep 40pt circles / avatars
+    if (w >= 42.0 && h >= 26.0 && h <= 46.0 && layer.cornerRadius >= h * 0.35) return NO; // keep pill chips
+    if (KyoSCIsExcludedArtworkLayer(layer)) return NO;
+    BOOL squareLike = (fabs(w - h) <= 4.0);
+    BOOL shelfCard = (w >= 120.0 && w <= 190.0 && h >= 140.0 && h <= 240.0);
+    return (squareLike || shelfCard) && (layer.contents == nil || w >= 56.0);
+}
 
 static void KyoSCRoundArtworkLayerIfNeeded(CALayer *layer, id contents) {
     if (!layer || !contents) return;
@@ -222,7 +230,6 @@ static void KyoSCRoundArtworkLayerIfNeeded(CALayer *layer, id contents) {
     BOOL isSwiftUIImage = (clsName && strstr(clsName, "ImageLayer") != NULL);
     if (!isCGImage && !isSwiftUIImage) return;
     if (fabs(sz.width - sz.height) > 4.0) return;
-    if (layer.cornerRadius >= 2.0) return; // keep existing circles / pre-rounded images
     if (isCGImage) {
         CGImageRef img = (__bridge CGImageRef)contents;
         if (CGImageGetWidth(img) < 80 || CGImageGetHeight(img) < 80) return;
@@ -230,17 +237,46 @@ static void KyoSCRoundArtworkLayerIfNeeded(CALayer *layer, id contents) {
     if (KyoSCIsExcludedArtworkLayer(layer)) return;
     if (!isSwiftUIImage && !KyoSCIsInsideHostingScroll(layer)) return;
 
-    CGFloat radius = (sz.width >= 165.0) ? 12.0 : ((sz.width >= 100.0) ? 10.0 : 6.0);
-    layer.cornerRadius = radius;
-    layer.cornerCurve = kCACornerCurveContinuous;
+    CGFloat radius = (sz.width >= 165.0) ? 16.0 : ((sz.width >= 100.0) ? 14.0 : ((sz.width >= 50.0) ? 10.0 : 9.0));
+    if (layer.cornerRadius < 2.0 || fabs(layer.cornerRadius - radius) > 0.5) {
+        layer.cornerRadius = radius;
+        layer.cornerCurve = kCACornerCurveContinuous;
+    }
     layer.masksToBounds = YES;
+    layer.borderWidth = 0.0;
+    layer.borderColor = NULL;
 
-    if (gKyoSCArtLogCount < 14 && sz.width >= 150.0) {
-        gKyoSCArtLogCount++;
-        CALayer *sup = layer.superlayer;
-        os_log(OS_LOG_DEFAULT, "KyoSCArt ROUNDED[%d]: %{public}s sz=%.0fx%.0f -> r=%.1f sup=%.0fx%.0f supR=%.1f",
-               gKyoSCArtLogCount, clsName ?: "?", sz.width, sz.height, radius,
-               sup ? sup.bounds.size.width : 0.0, sup ? sup.bounds.size.height : 0.0, sup ? sup.cornerRadius : 0.0);
+    // Strip SoundCloud's own sharp square border overlay layers sitting on top of the cover!
+    CALayer *sup = layer.superlayer;
+    if (sup) {
+        if (fabs(sup.bounds.size.width - sz.width) <= 6.0 && sup.bounds.size.height <= sz.height + 80.0) {
+            sup.borderWidth = 0.0;
+            sup.borderColor = NULL;
+        }
+        for (CALayer *sib in sup.sublayers) {
+            if (sib == layer || KyoSCShouldPreserveLayerColor(sib)) continue;
+            if (fabs(sib.frame.origin.x - layer.frame.origin.x) <= 3.0 &&
+                fabs(sib.frame.origin.y - layer.frame.origin.y) <= 3.0 &&
+                fabs(sib.frame.size.width - sz.width) <= 4.0 &&
+                sib.frame.size.height <= sz.height + 80.0 &&
+                sib.borderWidth > 0.0) {
+                sib.borderWidth = 0.0;
+                sib.borderColor = NULL;
+            }
+        }
+        CALayer *grand = sup.superlayer;
+        if (grand) {
+            for (CALayer *uncle in grand.sublayers) {
+                if (uncle == sup || KyoSCShouldPreserveLayerColor(uncle)) continue;
+                if (fabs(uncle.frame.size.width - sup.frame.size.width) <= 4.0 &&
+                    fabs(uncle.frame.origin.x - sup.frame.origin.x) <= 3.0 &&
+                    fabs(uncle.frame.origin.y - sup.frame.origin.y) <= 3.0 &&
+                    uncle.borderWidth > 0.0) {
+                    uncle.borderWidth = 0.0;
+                    uncle.borderColor = NULL;
+                }
+            }
+        }
     }
 }
 
@@ -322,21 +358,13 @@ static CGColorRef _Nullable KyoSCMapLayerGlassIfNeeded(CALayer *layer, CGColorRe
         }
     }
 
-    // 3. Elevated dark cards & feature card halves (#1C1C1E..#383838)
+    // 3. Elevated dark cards (#1C1C1E..#383838) — NEVER add thin white borders around artwork wrappers!
     if (w >= 140.0 && w <= 376.0 && h >= 64.0 && h <= 460.0) {
         if (r >= 6.0 && r <= 9.0 && w >= 280.0 && h >= 72.0 && h <= 160.0 && layer.masksToBounds) {
             layer.cornerRadius = 16.0;
             layer.cornerCurve = kCACornerCurveContinuous;
-            r = 16.0;
         }
-        if (r >= 8.0 && layer.masksToBounds && !layer.contents) {
-            layer.cornerCurve = kCACornerCurveContinuous;
-            if (!layer.borderWidth || layer.borderWidth < 0.4) {
-                layer.borderWidth = 0.5;
-                layer.borderColor = KyoSCGlassRimSubtle();
-            }
-        }
-        if (color && KyoSCIsDarkSurfaceGrey(color)) {
+        if (color && KyoSCIsDarkSurfaceGrey(color) && !layer.contents && layer.sublayers.count == 0) {
             return KyoSCGlassFillSubtle();
         }
     }
@@ -344,7 +372,7 @@ static CGColorRef _Nullable KyoSCMapLayerGlassIfNeeded(CALayer *layer, CGColorRe
 }
 
 static BOOL KyoSCIsArtistProText(NSString * _Nullable text) {
-    if (!text.length) return NO;
+    if (![KyoSCSettings hideUpsells] || !text.length) return NO;
     NSString *low = text.lowercaseString;
     return [low containsString:@"get artist pro"] ||
            [low containsString:@"try artist pro"] ||
@@ -354,6 +382,8 @@ static BOOL KyoSCIsArtistProText(NSString * _Nullable text) {
            [low containsString:@"get go+"] ||
            [low containsString:@"try go+"] ||
            [low containsString:@"upgrade now"] ||
+           [low containsString:@"only available to subscribers"] ||
+           [low containsString:@"filters are only available"] ||
            [low containsString:@"7 days free"] ||
            [low containsString:@"days free"];
 }
@@ -474,9 +504,21 @@ static void KyoSCSoftenScrollEdges(UIScrollView *scrollView) {
     }
 }
 
+- (void)setBorderWidth:(CGFloat)borderWidth {
+    if (borderWidth > 0.0 && borderWidth <= 2.0 && KyoSCIsCoverBorderOverlay(self)) {
+        %orig(0.0);
+        return;
+    }
+    %orig;
+}
+
 - (void)setBounds:(CGRect)bounds {
     %orig;
-    if (self.contents && bounds.size.width >= 56.0 && bounds.size.width <= 240.0) {
+    if (self.borderWidth > 0.0 && self.borderWidth <= 2.0 && KyoSCIsCoverBorderOverlay(self)) {
+        self.borderWidth = 0.0;
+        self.borderColor = NULL;
+    }
+    if (self.contents && bounds.size.width >= 56.0 && bounds.size.width <= 260.0) {
         KyoSCRoundArtworkLayerIfNeeded(self, self.contents);
     }
     if (bounds.size.width >= 30.0 && bounds.size.height >= 28.0 && bounds.size.width <= 376.0 && bounds.size.height <= 460.0) {
@@ -663,29 +705,23 @@ static void KyoSCSoftenScrollEdges(UIScrollView *scrollView) {
 
 static const void *kKyoSCSheetGlassKey = &kKyoSCSheetGlassKey;
 
+static void KyoSCApplyNativeSheetGlass(UIViewController *vc) {
+    // Keep SoundCloud's native dark track action sheet clean (no broken grey glass behind black rows).
+    UIView *v = vc.viewIfLoaded;
+    if (!v) return;
+    UIVisualEffectView *old = objc_getAssociatedObject(v, kKyoSCSheetGlassKey);
+    if (old) {
+        [old removeFromSuperview];
+        objc_setAssociatedObject(v, kKyoSCSheetGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 %group ChromaBottomSheetGlassHooks
 %hook _TtC4SCUI28BottomSheetWrapperController
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    UIView *v = self.viewIfLoaded;
-    if (!v || !v.window) return;
-    UIVisualEffectView *glass = objc_getAssociatedObject(v, kKyoSCSheetGlassKey);
-    if (!glass) {
-        glass = KyoSCMakeGlassView(32.0, NO, NO, [UIColor colorWithRed:0.06 green:0.06 blue:0.08 alpha:0.32]);
-        glass.userInteractionEnabled = NO;
-        objc_setAssociatedObject(v, kKyoSCSheetGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (glass.superview != v) {
-        [v insertSubview:glass atIndex:0];
-    }
-    if (!CGRectEqualToRect(glass.frame, v.bounds)) {
-        glass.frame = v.bounds;
-        KyoSCShapeGlass(glass, 32.0, NO);
-    }
-    if (v.backgroundColor && KyoSCIsDarkOrBlack(v.backgroundColor.CGColor)) {
-        v.backgroundColor = [UIColor clearColor];
-    }
+    KyoSCApplyNativeSheetGlass(self);
 }
 
 %end
@@ -757,119 +793,65 @@ static const void *kKyoSCActionGlassTagKey = &kKyoSCActionGlassTagKey;
 static const void *kKyoSCPlayGlassKey = &kKyoSCPlayGlassKey;
 static const void *kKyoSCSearchGlassKey = &kKyoSCSearchGlassKey;
 static const void *kKyoSCIsDetailContainerKey = &kKyoSCIsDetailContainerKey;
+static const void *kKyoSCContainerRoleKey = &kKyoSCContainerRoleKey; // 1=Detail, 2=Home, 3=Library
+static const void *kKyoSCHomeLikesGlassKey = &kKyoSCHomeLikesGlassKey;
+static const void *kKyoSCHomeLikesShuffleGlassKey = &kKyoSCHomeLikesShuffleGlassKey;
+static const void *kKyoSCHomeTilesGlassKey = &kKyoSCHomeTilesGlassKey;
+static const void *kKyoSCLibraryCardGlassKey = &kKyoSCLibraryCardGlassKey;
+static const void *kKyoSCLibrarySettingsBtnKey = &kKyoSCLibrarySettingsBtnKey;
+static const void *kKyoSCNavSearchGlassKey = &kKyoSCNavSearchGlassKey;
+static const void *kKyoSCNavBackGlassKey = &kKyoSCNavBackGlassKey;
+static const void *kKyoSCChipGlassPoolKey = &kKyoSCChipGlassPoolKey;
 
-@interface KyoSCCAFilterCompat : NSObject
-+ (nullable id)filterWithType:(NSString *)type;
-@end
-
-@interface KyoSCBackdropLayerCompat : CALayer
-- (void)setScale:(double)scale;
-- (void)setGroupName:(NSString *)name;
-@end
-
-static CALayer *KyoSCMakeFrostedGlassLayer(CGFloat blurRadius, CGFloat saturation, CGFloat tintAlpha, CGFloat rimAlpha, BOOL addGlowShadow) {
-    // Non-clipping outer container holds optional ambient glow shadow; inner clipping layer holds real CABackdropLayer blur + sheen + rim.
-    // zPosition = 0.25 keeps glass strictly above SwiftUI background artwork/gradients (z=0) and below icons/glyphs (z=2).
-    CALayer *root = [CALayer layer];
-    root.name = @"KyoSCGlass";
-    root.zPosition = 0.25;
-    root.masksToBounds = NO;
+// Native Apple Liquid Glass (UIGlassEffect inside UIVisualEffectView) attached properly to the UIView
+// hierarchy (addSubview:, NEVER orphaned insertSublayer:below: — that was what broke origin to {0,0}!).
+// CoreAnimation zPosition strictly orders bg artwork (0.0) < glass (0.25) < icons/text/Play (2.0).
+static UIVisualEffectView *KyoSCMakeNativeOverlayGlass(UIColor * _Nullable tint, BOOL addGlowShadow, BOOL capsule) {
+    UIVisualEffectView *glass = KyoSCMakeGlassView(20.0, capsule, YES, tint);
+    glass.userInteractionEnabled = NO;
+    glass.accessibilityElementsHidden = YES;
+    glass.translatesAutoresizingMaskIntoConstraints = YES;
+    glass.autoresizingMask = UIViewAutoresizingNone;
+    glass.layer.name = @"KyoSCGlass";
+    glass.layer.zPosition = 0.25;
     if (addGlowShadow) {
-        root.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
-        root.shadowOpacity = 0.45;
-        root.shadowRadius = 10.0;
-        root.shadowOffset = CGSizeZero;
+        glass.layer.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        glass.layer.shadowOpacity = 0.45;
+        glass.layer.shadowRadius = 10.0;
+        glass.layer.shadowOffset = CGSizeZero;
     }
-
-    CALayer *clip = [CALayer layer];
-    clip.name = @"KyoSCGlassClip";
-    clip.masksToBounds = YES;
-    clip.cornerCurve = kCACornerCurveContinuous;
-    [root addSublayer:clip];
-
-    Class backdropCls = NSClassFromString(@"CABackdropLayer");
-    Class filterCls = NSClassFromString(@"CAFilter");
-    CALayer *backdrop = nil;
-    if (backdropCls && filterCls && [filterCls respondsToSelector:@selector(filterWithType:)]) {
-        backdrop = [backdropCls layer];
-        backdrop.name = @"KyoSCGlassBackdrop";
-        if ([backdrop respondsToSelector:@selector(setScale:)]) {
-            [(KyoSCBackdropLayerCompat *)backdrop setScale:0.5];
-        }
-        NSMutableArray *filters = [NSMutableArray array];
-        id blur = [(Class)filterCls filterWithType:@"gaussianBlur"];
-        if (blur) {
-            [blur setValue:@(blurRadius) forKey:@"inputRadius"];
-            [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-            [filters addObject:blur];
-        }
-        id sat = [(Class)filterCls filterWithType:@"colorSaturate"];
-        if (sat) {
-            [sat setValue:@(saturation) forKey:@"inputAmount"];
-            [filters addObject:sat];
-        }
-        if (filters.count) {
-            backdrop.filters = filters;
-        }
-        [clip addSublayer:backdrop];
-    }
-
-    // Subtle frosted translucent sheen (vertical top catchlight -> clear middle -> soft bottom bounce).
-    CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.name = @"KyoSCGlassSheen";
-    sheen.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:MIN(0.55, tintAlpha + 0.14)].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:tintAlpha].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:MAX(0.02, tintAlpha - 0.03)].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:tintAlpha + 0.06].CGColor,
-    ];
-    sheen.locations = @[@0.0, @0.30, @0.72, @1.0];
-    sheen.startPoint = CGPointMake(0.2, 0.0);
-    sheen.endPoint = CGPointMake(0.8, 1.0);
-    [clip addSublayer:sheen];
-
-    // Crisp specular edge highlight matching Apple Music Liquid Glass.
-    CAShapeLayer *rim = [CAShapeLayer layer];
-    rim.name = @"KyoSCGlassRim";
-    rim.fillColor = NULL;
-    rim.strokeColor = [UIColor colorWithWhite:1.0 alpha:rimAlpha].CGColor;
-    rim.lineWidth = 0.85;
-    [clip addSublayer:rim];
-
-    return root;
+    return glass;
 }
 
-static void KyoSCLayoutFrostedGlassLayer(CALayer *root, CGRect frame, CGFloat radius) {
-    if (!root) return;
-    if (CGRectEqualToRect(root.frame, frame) && fabs(root.cornerRadius - radius) < 0.1) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    root.frame = frame;
-    root.cornerRadius = radius;
-    root.cornerCurve = kCACornerCurveContinuous;
-    CGRect bounds = root.bounds;
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(bounds, 0.45, 0.45) cornerRadius:MAX(0.0, radius - 0.45)];
-    root.shadowPath = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:radius].CGPath;
-    for (CALayer *sub in root.sublayers) {
-        if ([sub.name isEqualToString:@"KyoSCGlassClip"]) {
-            sub.frame = bounds;
-            sub.cornerRadius = radius;
-            sub.cornerCurve = kCACornerCurveContinuous;
-            for (CALayer *inner in sub.sublayers) {
-                inner.frame = bounds;
-                if ([inner isKindOfClass:[CAShapeLayer class]]) {
-                    ((CAShapeLayer *)inner).path = path.CGPath;
-                }
-            }
-        }
+static void KyoSCLayoutNativeOverlayGlass(UIView *pg, UIVisualEffectView *glass, CGRect frame, CGFloat radius, BOOL capsule) {
+    if (!pg || !glass) return;
+    if (glass.superview != pg) {
+        // Proper UIView attachment gives UIGlassEffect its window, traitCollection, and coordinate origin.
+        [pg addSubview:glass];
     }
-    [CATransaction commit];
+    glass.layer.zPosition = 0.25;
+    if (!CGRectEqualToRect(glass.frame, frame) || fabs(glass.layer.cornerRadius - radius) > 0.2) {
+        glass.frame = frame;
+        KyoSCShapeGlass(glass, radius, capsule);
+    }
+}
+
+static void KyoSCCollectPlatformGroupContainers(UIView *root, NSUInteger depth, NSMutableArray<UIView *> *out) {
+    if (!root || depth > 16 || out.count >= 12) return;
+    const char *cname = class_getName(object_getClass(root));
+    if (cname && strstr(cname, "PlatformGroupContainer") != NULL && root.bounds.size.width >= 300.0 && root.bounds.size.height >= 260.0) {
+        [out addObject:root];
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        KyoSCCollectPlatformGroupContainers(sub, depth + 1, out);
+    }
 }
 
 static UIView * _Nullable KyoSCFindPlatformGroupContainer(UIView *root, NSUInteger depth) {
-    if (!root || depth > 10) return nil;
+    if (!root || depth > 16) return nil;
     const char *cname = class_getName(object_getClass(root));
-    if (cname && strstr(cname, "PlatformGroupContainer") != NULL && root.bounds.size.width >= 300.0 && root.bounds.size.height >= 400.0) {
+    if (cname && strstr(cname, "PlatformGroupContainer") != NULL && root.bounds.size.width >= 300.0 && root.bounds.size.height >= 260.0) {
         return root;
     }
     for (UIView *sub in root.subviews) {
@@ -881,28 +863,71 @@ static UIView * _Nullable KyoSCFindPlatformGroupContainer(UIView *root, NSUInteg
 
 static BOOL KyoSCIsInjectedGlassLayer(CALayer *layer, UIView *pg) {
     (void)pg;
-    return layer.name && [layer.name hasPrefix:@"KyoSCGlass"];
+    if (layer.name && [layer.name hasPrefix:@"KyoSCGlass"]) return YES;
+    id del = layer.delegate;
+    if (del && [del isKindOfClass:[UIVisualEffectView class]] && layer.zPosition > 0.1 && layer.zPosition < 0.5) {
+        return YES;
+    }
+    return NO;
 }
 
-static void KyoSCPlaceRawGlassBelowLayer(CALayer *parent, CALayer *glass, CALayer *anchor) {
-    if (!parent || !glass || !anchor || anchor.superlayer != parent) return;
-    if (glass.superlayer != parent) {
-        [parent insertSublayer:glass below:anchor];
-        return;
+static void KyoSCFindPlayCircleRecursive(CALayer *parent, CALayer *root, CGFloat pgW, NSUInteger depth, CALayer * _Nullable *outLayer, CGRect *outFrame) {
+    if (!parent || depth > 4 || *outLayer) return;
+    for (CALayer *sub in parent.sublayers) {
+        if (sub.hidden || sub.opacity < 0.05) continue;
+        if (sub.name && [sub.name hasPrefix:@"KyoSCGlass"]) continue;
+        CGRect f = [sub convertRect:sub.bounds toLayer:root];
+        const char *lcls = class_getName(object_getClass(sub));
+        if (f.origin.y >= 60.0 && f.origin.y <= 680.0 && f.origin.x >= pgW * 0.62 &&
+            f.size.width >= 40.0 && f.size.width <= 68.0 && fabs(f.size.width - f.size.height) <= 5.0) {
+            BOOL isRBPlay = (lcls && strstr(lcls, "RBDrawingLayer") != NULL);
+            BOOL isCALayerPlay = (sub.cornerRadius >= f.size.width * 0.40 && sub.backgroundColor &&
+                                  (KyoSCIsBrightWhite(sub.backgroundColor) || sub.backgroundColor == KyoSCGlassFillWhitePlay()));
+            if (isRBPlay || isCALayerPlay) {
+                *outLayer = sub;
+                *outFrame = f;
+                return;
+            }
+        }
+        if (sub.sublayers.count > 0 && (!lcls || strstr(lcls, "ImageLayer") == NULL)) {
+            KyoSCFindPlayCircleRecursive(sub, root, pgW, depth + 1, outLayer, outFrame);
+        }
     }
-    NSArray<CALayer *> *subs = parent.sublayers;
-    NSUInteger gIdx = [subs indexOfObjectIdenticalTo:glass];
-    NSUInteger aIdx = [subs indexOfObjectIdenticalTo:anchor];
-    if (gIdx == NSNotFound || aIdx == NSNotFound || gIdx >= aIdx) {
-        [parent insertSublayer:glass below:anchor];
+}
+
+static void KyoSCCollectRowIconsRecursive(CALayer *parent, CALayer *root, CALayer *playCircle, CGRect playFrame, CGFloat rowMidY, CGFloat pgW, NSUInteger depth, NSMutableArray<NSValue *> *leftRects, CGRect *shuffleRect) {
+    if (!parent || depth > 4) return;
+    for (CALayer *sub in parent.sublayers) {
+        if (sub == playCircle || sub.hidden || sub.opacity < 0.05) continue;
+        if (sub.name && [sub.name hasPrefix:@"KyoSCGlass"]) continue;
+        const char *lcls = class_getName(object_getClass(sub));
+        CGRect f = [sub convertRect:sub.bounds toLayer:root];
+        if (lcls && (strstr(lcls, "ImageLayer") != NULL || strstr(lcls, "CGDrawingLayer") != NULL)) {
+            if (fabs(CGRectGetMidY(f) - rowMidY) <= 22.0 &&
+                f.size.width >= 10.0 && f.size.width <= 130.0 &&
+                f.size.height >= 8.0 && f.size.height <= 44.0 &&
+                !CGRectIntersectsRect(f, playFrame)) {
+                if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+                if (parent != root && parent.zPosition < 2.0) parent.zPosition = 2.0;
+                if (CGRectGetMidX(f) > pgW * 0.58 && CGRectGetMaxX(f) < CGRectGetMinX(playFrame) + 2.0) {
+                    *shuffleRect = CGRectIsNull(*shuffleRect) ? f : CGRectUnion(*shuffleRect, f);
+                } else if (CGRectGetMidX(f) < pgW * 0.58) {
+                    [leftRects addObject:[NSValue valueWithCGRect:f]];
+                }
+            }
+            continue;
+        }
+        if (sub.sublayers.count > 0 && f.size.height <= 120.0) {
+            KyoSCCollectRowIconsRecursive(sub, root, playCircle, playFrame, rowMidY, pgW, depth + 1, leftRects, shuffleRect);
+        }
     }
 }
 
 static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
     if (!pg || !pg.window) return;
 
-    // 1. Pure CALayer + CABackdropLayer frosted glass behind the top Search pill inside Playlist / Album / Mix pages.
-    //    Explicit zPosition separation (glass=0.25, icons/text=2.0) guarantees SwiftUI re-layout can NEVER cover icons or flicker.
+    // 1. Genuine Apple UIGlassEffect behind the top Search pill inside Playlist / Album / Mix pages.
+    //    Explicit zPosition separation (bg=0.0, glass=0.25, icons/text=2.0) keeps icons crisp with zero flicker.
     CALayer *searchPill = nil;
     for (CALayer *sub in pg.layer.sublayers) {
         if (sub.hidden || sub.opacity < 0.05 || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
@@ -917,26 +942,22 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
             break;
         }
     }
-    CALayer *searchGlass = objc_getAssociatedObject(pg, kKyoSCSearchGlassKey);
+    UIVisualEffectView *searchGlass = objc_getAssociatedObject(pg, kKyoSCSearchGlassKey);
     if (searchPill) {
         objc_setAssociatedObject(searchPill, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         searchPill.backgroundColor = NULL;
         searchPill.borderWidth = 0.0;
         if (!searchGlass) {
-            searchGlass = KyoSCMakeFrostedGlassLayer(14.0, 1.5, 0.09, 0.30, NO);
+            searchGlass = KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, YES);
             objc_setAssociatedObject(pg, kKyoSCSearchGlassKey, searchGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         searchGlass.hidden = NO;
-        searchGlass.opacity = searchPill.opacity;
-        searchGlass.zPosition = 0.25;
-        KyoSCLayoutFrostedGlassLayer(searchGlass, searchPill.frame, searchPill.frame.size.height * 0.5);
-        if (searchGlass.superlayer != pg.layer) {
-            KyoSCPlaceRawGlassBelowLayer(pg.layer, searchGlass, searchPill);
-        }
+        searchGlass.alpha = searchPill.opacity;
+        KyoSCLayoutNativeOverlayGlass(pg, searchGlass, searchPill.frame, searchPill.frame.size.height * 0.5, YES);
         // Keep magnifying glass, placeholder text, text field, and Cancel button strictly above the glass.
         CGFloat sMidY = CGRectGetMidY(searchPill.frame);
         for (CALayer *sub in pg.layer.sublayers) {
-            if (sub == searchGlass || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
+            if (sub == searchGlass.layer || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
             if (fabs(CGRectGetMidY(sub.frame) - sMidY) <= 20.0 && sub.frame.size.height <= 44.0) {
                 if (sub.zPosition < 2.0) sub.zPosition = 2.0;
             }
@@ -951,7 +972,7 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
     __weak __block void (^weakRoundTree)(CALayer *, NSUInteger) = nil;
     roundTree = ^(CALayer *node, NSUInteger depth) {
         if (!node || depth > 4) return;
-        node.cornerRadius = 12.0;
+        node.cornerRadius = 16.0;
         node.cornerCurve = kCACornerCurveContinuous;
         node.masksToBounds = YES;
         for (CALayer *child in node.sublayers) {
@@ -973,59 +994,20 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
         }
     }
 
-    // 3. Locate the circular Play button (RenderBox RBDrawingLayer on iOS 27 SwiftUI, or white CALayer fallback).
+    // 3. Locate the circular Play button recursively up to depth 4 (covers Playlists, Mixes, Albums, AND Your likes!).
     CALayer *playCircle = nil;
-    for (CALayer *sub in pg.layer.sublayers) {
-        if (sub.hidden || sub.opacity < 0.05 || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
-        CGRect f = sub.frame;
-        if (f.origin.y < 180.0 || f.origin.y > 620.0) continue;
-        if (f.origin.x < pgW * 0.65) continue;
-        if (f.size.width < 44.0 || f.size.width > 64.0 || fabs(f.size.width - f.size.height) > 4.0) continue;
-        const char *lcls = class_getName(object_getClass(sub));
-        BOOL isRBPlay = (lcls && strstr(lcls, "RBDrawingLayer") != NULL);
-        BOOL isCALayerPlay = (sub.cornerRadius >= f.size.width * 0.42 && sub.backgroundColor &&
-                              (KyoSCIsBrightWhite(sub.backgroundColor) || sub.backgroundColor == KyoSCGlassFillWhitePlay()));
-        if (isRBPlay || isCALayerPlay) {
-            playCircle = sub;
-            break;
-        }
-    }
+    CGRect playFrame = CGRectZero;
+    KyoSCFindPlayCircleRecursive(pg.layer, pg.layer, pgW, 0, &playCircle, &playFrame);
     if (!playCircle) return;
 
-    CGFloat rowMidY = CGRectGetMidY(playCircle.frame);
-    CGRect playFrame = playCircle.frame;
+    CGFloat rowMidY = CGRectGetMidY(playFrame);
 
-    // 4. Collect action icons/counters strictly on the Play button's row and force them to zPosition = 2.0
-    //    so they stay razor-sharp above our frosted glass (zPosition = 0.25) with zero flicker.
+    // 4. Collect action icons/counters recursively on the Play button's row and keep them strictly above glass (z=2.0).
     NSMutableArray<NSValue *> *leftRects = [NSMutableArray array];
     CGRect shuffleRect = CGRectNull;
-    CALayer *firstActionLayer = playCircle;
-    NSArray<CALayer *> *allSubs = pg.layer.sublayers;
-    NSUInteger firstIdx = [allSubs indexOfObjectIdenticalTo:playCircle];
+    KyoSCCollectRowIconsRecursive(pg.layer, pg.layer, playCircle, playFrame, rowMidY, pgW, 0, leftRects, &shuffleRect);
 
-    for (NSUInteger idx = 0; idx < allSubs.count; idx++) {
-        CALayer *sub = allSubs[idx];
-        if (sub == playCircle || sub.hidden || sub.opacity < 0.05 || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
-        const char *lcls = class_getName(object_getClass(sub));
-        if (!lcls || (strstr(lcls, "ImageLayer") == NULL && strstr(lcls, "CGDrawingLayer") == NULL)) continue;
-        CGRect f = sub.frame;
-        if (fabs(CGRectGetMidY(f) - rowMidY) > 20.0) continue;
-        if (f.size.width < 10.0 || f.size.width > 130.0 || f.size.height < 8.0 || f.size.height > 44.0) continue;
-        if (CGRectIntersectsRect(f, playFrame)) continue;
-
-        if (sub.zPosition < 2.0) sub.zPosition = 2.0;
-        if (idx < firstIdx) {
-            firstIdx = idx;
-            firstActionLayer = sub;
-        }
-        if (CGRectGetMidX(f) > pgW * 0.58 && CGRectGetMaxX(f) < CGRectGetMinX(playFrame) + 2.0) {
-            shuffleRect = CGRectIsNull(shuffleRect) ? f : CGRectUnion(shuffleRect, f);
-        } else if (CGRectGetMidX(f) < pgW * 0.58) {
-            [leftRects addObject:[NSValue valueWithCGRect:f]];
-        }
-    }
-
-    // Group adjacent left controls (e.g. ♡ + ..., or ♡ 185K + ...) into one cohesive frosted Liquid Glass capsule.
+    // Group adjacent left controls (e.g. ♡ + ..., or ♡ 185K + ...) into one cohesive Liquid Glass capsule.
     [leftRects sortUsingComparator:^NSComparisonResult(NSValue *a, NSValue *b) {
         CGFloat ax = a.CGRectValue.origin.x, bx = b.CGRectValue.origin.x;
         return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
@@ -1046,17 +1028,17 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
         [targets addObject:[NSValue valueWithCGRect:shuffleRect]];
     }
 
-    NSMutableArray<CALayer *> *pool = objc_getAssociatedObject(pg, kKyoSCActionGlassTagKey);
+    NSMutableArray<UIVisualEffectView *> *pool = objc_getAssociatedObject(pg, kKyoSCActionGlassTagKey);
     if (!pool) {
         pool = [NSMutableArray array];
         objc_setAssociatedObject(pg, kKyoSCActionGlassTagKey, pool, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     while (pool.count < targets.count) {
-        CALayer *g = KyoSCMakeFrostedGlassLayer(16.0, 1.55, 0.11, 0.34, NO);
+        UIVisualEffectView *g = KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.08], NO, YES);
         [pool addObject:g];
     }
     for (NSUInteger i = 0; i < pool.count; i++) {
-        CALayer *g = pool[i];
+        UIVisualEffectView *g = pool[i];
         if (i >= targets.count) {
             g.hidden = YES;
             continue;
@@ -1071,25 +1053,20 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
             frame = CGRectMake(floor(r.origin.x - padX), round(rowMidY - h * 0.5), ceil(r.size.width + padX * 2.0), h);
         }
         g.hidden = NO;
-        g.zPosition = 0.25;
-        KyoSCLayoutFrostedGlassLayer(g, frame, h * 0.5);
-        if (g.superlayer != pg.layer) {
-            KyoSCPlaceRawGlassBelowLayer(pg.layer, g, firstActionLayer);
-        }
+        KyoSCLayoutNativeOverlayGlass(pg, g, frame, h * 0.5, YES);
     }
 
-    // 5. Frosted luminous glass halo behind the circular Play button + crisp Play/Pause icon strictly on top (z=2.0).
-    CALayer *playGlass = objc_getAssociatedObject(pg, kKyoSCPlayGlassKey);
+    // 5. Genuine luminous Apple UIGlassEffect behind the circular Play button + crisp Play/Pause icon on top (z=2.0).
+    UIVisualEffectView *playGlass = objc_getAssociatedObject(pg, kKyoSCPlayGlassKey);
     if (!playGlass) {
-        playGlass = KyoSCMakeFrostedGlassLayer(18.0, 1.6, 0.30, 0.75, YES);
+        playGlass = KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.28], YES, YES);
         objc_setAssociatedObject(pg, kKyoSCPlayGlassKey, playGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     playGlass.hidden = NO;
-    playGlass.zPosition = 0.25;
     CGRect pgFrame = CGRectInset(playFrame, -1.5, -1.5);
-    KyoSCLayoutFrostedGlassLayer(playGlass, pgFrame, pgFrame.size.height * 0.5);
-    if (playGlass.superlayer != pg.layer) {
-        KyoSCPlaceRawGlassBelowLayer(pg.layer, playGlass, playCircle);
+    KyoSCLayoutNativeOverlayGlass(pg, playGlass, pgFrame, pgFrame.size.height * 0.5, YES);
+    if (playCircle.superlayer && playCircle.superlayer != pg.layer && playCircle.superlayer.zPosition < 2.0) {
+        playCircle.superlayer.zPosition = 2.0;
     }
     if (playCircle.zPosition < 2.0) {
         playCircle.zPosition = 2.0;
@@ -1102,43 +1079,317 @@ static void KyoSCApplyHeroActionRowGlassToContainer(UIView *pg) {
     if (gHeroLogCount < 4) {
         gHeroLogCount++;
         const char *pcls = class_getName(object_getClass(playCircle));
-        os_log(OS_LOG_DEFAULT, "KyoSCHeroGlass[%lu]: play=%{public}s %@ z=%.1f capsules=%lu search=%{public}@",
-               (unsigned long)gHeroLogCount, pcls ?: "?", NSStringFromCGRect(playFrame), playCircle.zPosition,
-               (unsigned long)targets.count, searchPill ? NSStringFromCGRect(searchPill.frame) : @"none");
+        os_log(OS_LOG_DEFAULT, "KyoSCHeroNativeGlass[%lu]: play=%{public}s %@ glassFrame=%@ superOk=%d z=%.2f/%.2f capsules=%lu search=%{public}@",
+               (unsigned long)gHeroLogCount, pcls ?: "?", NSStringFromCGRect(playFrame),
+               NSStringFromCGRect(playGlass.frame), playGlass.superview == pg,
+               playGlass.layer.zPosition, playCircle.zPosition,
+               (unsigned long)targets.count, searchGlass ? NSStringFromCGRect(searchGlass.frame) : @"none");
+    }
+}
+
+static void KyoSCApplyHorizontalChipGlassInTree(UIView *root, NSUInteger depth) {
+    if (!root || depth > 14 || !root.window) return;
+    const char *cname = class_getName(object_getClass(root));
+    if (cname && strstr(cname, "PlatformGroupContainer") != NULL &&
+        root.bounds.size.height >= 28.0 && root.bounds.size.height <= 64.0 && root.bounds.size.width >= 260.0) {
+        NSMutableArray<NSValue *> *chips = [NSMutableArray array];
+        for (CALayer *sub in root.layer.sublayers) {
+            if (sub.hidden || KyoSCIsInjectedGlassLayer(sub, root)) continue;
+            const char *lcls = class_getName(object_getClass(sub));
+            if (lcls && (strstr(lcls, "DrawingLayer") != NULL || strstr(lcls, "ImageLayer") != NULL)) {
+                if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+                continue;
+            }
+            CGRect f = sub.frame;
+            if (f.size.height >= 24.0 && f.size.height <= 44.0 && f.size.width >= 34.0 && f.size.width <= 220.0 &&
+                (sub.cornerRadius >= f.size.height * 0.35 || sub.borderWidth > 0.2)) {
+                objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sub.backgroundColor = NULL;
+                sub.borderWidth = 0.0;
+                [chips addObject:[NSValue valueWithCGRect:f]];
+            }
+        }
+        NSMutableArray<UIVisualEffectView *> *pool = objc_getAssociatedObject(root, kKyoSCChipGlassPoolKey);
+        if (!pool && chips.count) {
+            pool = [NSMutableArray array];
+            objc_setAssociatedObject(root, kKyoSCChipGlassPoolKey, pool, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        while (pool.count < chips.count) {
+            [pool addObject:KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, YES)];
+        }
+        for (NSUInteger i = 0; i < pool.count; i++) {
+            UIVisualEffectView *g = pool[i];
+            if (i >= chips.count) { g.hidden = YES; continue; }
+            g.hidden = NO;
+            CGRect cf = chips[i].CGRectValue;
+            KyoSCLayoutNativeOverlayGlass(root, g, cf, cf.size.height * 0.5, YES);
+        }
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        KyoSCApplyHorizontalChipGlassInTree(sub, depth + 1);
+    }
+}
+
+// Upgrade Home's "Your likes" banner, shuffle circle, 4 shortcut tiles, and chip strip to genuine Apple UIGlassEffect.
+static void KyoSCApplyHomeGlassToContainer(UIView *pg) {
+    if (!pg || !pg.window || ![KyoSCSettings glassEnabled] || ![KyoSCSettings homeGlassEnabled]) return;
+    CGFloat pgW = pg.bounds.size.width;
+    if (pgW < 300.0) return;
+
+    CGRect likesRect = CGRectNull;
+    CGRect shuffleRect = CGRectNull;
+    NSMutableArray<NSValue *> *tileRects = [NSMutableArray array];
+
+    for (CALayer *sub in pg.layer.sublayers) {
+        if (sub.hidden || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
+        CGRect f = sub.frame;
+        // 1. "Your likes" banner ({16,24 358x64}) — exact r=18 continuous match (no mismatched capsule crescent stripes!).
+        if (f.origin.y >= 8.0 && f.origin.y <= 56.0 && f.size.width >= pgW - 48.0 && f.size.height >= 54.0 && f.size.height <= 90.0) {
+            const char *lcls = class_getName(object_getClass(sub));
+            if (lcls && strstr(lcls, "GradientLayer") != NULL) {
+                sub.cornerRadius = 18.0;
+                sub.cornerCurve = kCACornerCurveContinuous;
+                sub.masksToBounds = YES;
+                sub.borderWidth = 0.0;
+                sub.opacity = 0.62f;
+                sub.zPosition = 0.6;
+                for (CALayer *inner in sub.sublayers) {
+                    inner.cornerRadius = 18.0;
+                    inner.cornerCurve = kCACornerCurveContinuous;
+                    inner.masksToBounds = YES;
+                    inner.borderWidth = 0.0;
+                }
+                likesRect = f;
+            } else if (lcls && strcmp(lcls, "CALayer") == 0) {
+                sub.cornerRadius = 18.0;
+                sub.cornerCurve = kCACornerCurveContinuous;
+                sub.masksToBounds = YES;
+                sub.borderWidth = 0.0;
+                if (sub.sublayers.count == 0) {
+                    objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sub.backgroundColor = NULL;
+                } else {
+                    sub.zPosition = 2.0; // heart graphic clipped cleanly inside r=18
+                }
+                if (CGRectIsNull(likesRect)) likesRect = f;
+            }
+        }
+        // "Your likes" title text & shuffle circle
+        if (!CGRectIsNull(likesRect) && CGRectGetMidY(f) >= CGRectGetMinY(likesRect) && CGRectGetMidY(f) <= CGRectGetMaxY(likesRect)) {
+            const char *lcls = class_getName(object_getClass(sub));
+            if (lcls && strstr(lcls, "CGDrawingLayer") != NULL) {
+                if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+            } else if (f.origin.x > pgW * 0.72 && f.size.width >= 34.0 && f.size.width <= 46.0 && fabs(f.size.width - f.size.height) <= 3.0) {
+                objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sub.backgroundColor = NULL;
+                sub.borderWidth = 0.0;
+                shuffleRect = f;
+            } else if (lcls && strstr(lcls, "ImageLayer") != NULL && f.origin.x > pgW * 0.72) {
+                if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+            }
+        }
+        // 2. Shortcut tiles ({16,100 173x52}, {201,100 173x52}, {16,164 173x52}, {201,164 173x52})
+        //    Exact rounded rect r=16.0 (NOT capsule r=26!) + mini cover rounded to r=10.0 continuous.
+        if (f.origin.y >= 80.0 && f.origin.y <= 240.0 && f.size.width >= 140.0 && f.size.width <= 200.0 &&
+            f.size.height >= 44.0 && f.size.height <= 68.0) {
+            [tileRects addObject:[NSValue valueWithCGRect:f]];
+            for (CALayer *inner in sub.sublayers) {
+                const char *icls = class_getName(object_getClass(inner));
+                if (icls && strcmp(icls, "CALayer") == 0 && fabs(inner.bounds.size.width - f.size.width) <= 2.0) {
+                    objc_setAssociatedObject(inner, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    inner.backgroundColor = NULL;
+                    inner.borderWidth = 0.0;
+                    inner.cornerRadius = 16.0;
+                    inner.cornerCurve = kCACornerCurveContinuous;
+                    inner.masksToBounds = YES;
+                } else {
+                    if (inner.zPosition < 2.0) inner.zPosition = 2.0;
+                    if (inner.bounds.size.width >= 30.0 && inner.bounds.size.width <= 44.0 &&
+                        fabs(inner.bounds.size.width - inner.bounds.size.height) <= 3.0) {
+                        inner.cornerRadius = 10.0;
+                        inner.cornerCurve = kCACornerCurveContinuous;
+                        inner.masksToBounds = YES;
+                        inner.borderWidth = 0.0;
+                        for (CALayer *leaf in inner.sublayers) {
+                            leaf.cornerRadius = 10.0;
+                            leaf.cornerCurve = kCACornerCurveContinuous;
+                            leaf.masksToBounds = YES;
+                        }
+                    }
+                }
+            }
+            if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+        }
+    }
+
+    // Place real native UIGlassEffect behind "Your likes" (uniform r=18.0, NO capsule!).
+    UIVisualEffectView *likesGlass = objc_getAssociatedObject(pg, kKyoSCHomeLikesGlassKey);
+    if (!CGRectIsNull(likesRect)) {
+        if (!likesGlass) {
+            likesGlass = KyoSCMakeNativeOverlayGlass([UIColor colorWithRed:0.95 green:0.26 blue:0.06 alpha:0.14], NO, NO);
+            objc_setAssociatedObject(pg, kKyoSCHomeLikesGlassKey, likesGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        likesGlass.hidden = NO;
+        KyoSCLayoutNativeOverlayGlass(pg, likesGlass, likesRect, 18.0, NO);
+    } else if (likesGlass) {
+        likesGlass.hidden = YES;
+    }
+
+    // Place real native UIGlassEffect circle behind shuffle icon inside "Your likes"
+    UIVisualEffectView *shufGlass = objc_getAssociatedObject(pg, kKyoSCHomeLikesShuffleGlassKey);
+    if (!CGRectIsNull(shuffleRect)) {
+        if (!shufGlass) {
+            shufGlass = KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.12], NO, YES);
+            objc_setAssociatedObject(pg, kKyoSCHomeLikesShuffleGlassKey, shufGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        shufGlass.hidden = NO;
+        KyoSCLayoutNativeOverlayGlass(pg, shufGlass, shuffleRect, shuffleRect.size.height * 0.5, YES);
+        shufGlass.layer.zPosition = 1.2;
+    } else if (shufGlass) {
+        shufGlass.hidden = YES;
+    }
+
+    // Place 4 real native UIGlassEffect rounded-rect cards (r=16.0, NO capsule!) behind the shortcut tiles
+    NSMutableArray<UIVisualEffectView *> *tilePool = objc_getAssociatedObject(pg, kKyoSCHomeTilesGlassKey);
+    if (!tilePool && tileRects.count) {
+        tilePool = [NSMutableArray array];
+        objc_setAssociatedObject(pg, kKyoSCHomeTilesGlassKey, tilePool, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    while (tilePool.count < tileRects.count) {
+        [tilePool addObject:KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, NO)];
+    }
+    for (NSUInteger i = 0; i < tilePool.count; i++) {
+        UIVisualEffectView *g = tilePool[i];
+        if (i >= tileRects.count) { g.hidden = YES; continue; }
+        g.hidden = NO;
+        KyoSCLayoutNativeOverlayGlass(pg, g, tileRects[i].CGRectValue, 16.0, NO);
+    }
+
+    // Also upgrade Home's horizontal genre/mood chips strip to native glass
+    KyoSCApplyHorizontalChipGlassInTree(pg, 0);
+}
+
+// Keep Library clean pure OLED #000000 (no glass slabs or row pills);
+// keep only the crisp native UIGlassEffect settings button beside the gear in the top bar.
+static const void *kKyoSCLibraryRowPillsKey = &kKyoSCLibraryRowPillsKey;
+static const void *kLibLinesKey = &kLibLinesKey;
+
+static void KyoSCApplyLibraryGlassToContainer(UIView *pg) {
+    if (!pg) return;
+    UIVisualEffectView *oldCard = objc_getAssociatedObject(pg, kKyoSCLibraryCardGlassKey);
+    if (oldCard) {
+        [oldCard removeFromSuperview];
+        objc_setAssociatedObject(pg, kKyoSCLibraryCardGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSMutableArray<CALayer *> *oldLines = objc_getAssociatedObject(pg, kLibLinesKey);
+    if (oldLines) {
+        for (CALayer *ln in oldLines) ln.hidden = YES;
+    }
+    NSMutableArray<UIVisualEffectView *> *pills = objc_getAssociatedObject(pg, kKyoSCLibraryRowPillsKey);
+    if (pills) {
+        for (UIVisualEffectView *p in pills) {
+            [p removeFromSuperview];
+        }
+        objc_setAssociatedObject(pg, kKyoSCLibraryRowPillsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
 static void KyoSCApplyHeroActionRowGlass(UIViewController *vc) {
     UIView *root = vc.viewIfLoaded;
     if (!root || !root.window) return;
+    NSMutableArray<UIView *> *pgs = [NSMutableArray array];
+    KyoSCCollectPlatformGroupContainers(root, 0, pgs);
+    for (UIView *pg in pgs) {
+        objc_setAssociatedObject(pg, kKyoSCIsDetailContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(pg, kKyoSCContainerRoleKey, @1, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([KyoSCSettings glassEnabled]) {
+            KyoSCApplyHeroActionRowGlassToContainer(pg);
+            KyoSCApplyHorizontalChipGlassInTree(pg, 0);
+        }
+    }
+    if (!pgs.count && [KyoSCSettings glassEnabled]) {
+        KyoSCApplyHorizontalChipGlassInTree(root, 0);
+    }
+}
+
+static void KyoSCApplyHomeGlass(UIViewController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || !root.window) return;
     UIView *pg = KyoSCFindPlatformGroupContainer(root, 0);
     if (!pg) return;
-    objc_setAssociatedObject(pg, kKyoSCIsDetailContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    KyoSCApplyHeroActionRowGlassToContainer(pg);
+    objc_setAssociatedObject(pg, kKyoSCContainerRoleKey, @2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    KyoSCApplyHomeGlassToContainer(pg);
+}
+
+static void KyoSCApplyLibraryGlass(UIViewController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || !root.window) return;
+    UIView *pg = KyoSCFindPlatformGroupContainer(root, 0);
+    if (!pg) return;
+    objc_setAssociatedObject(pg, kKyoSCContainerRoleKey, @3, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    KyoSCApplyLibraryGlassToContainer(pg);
 }
 
 static void KyoSCDumpDetailLayersOnce(UIViewController *vc, const char *cname) {
     if (!cname || !vc.viewIfLoaded) return;
-    static NSMutableSet<NSString *> *dumped = nil;
-    if (!dumped) dumped = [NSMutableSet set];
-    NSString *tag = (vc.navigationController && vc.navigationController.viewControllers.count > 1) ? @"pushed"
-                  : (strstr(cname, "Playlist") ? @"playlist" : (strstr(cname, "Profile") ? @"profile" : nil));
-    if (!tag || [dumped containsObject:tag]) return;
-    [dumped addObject:tag];
-    UIView *pg = KyoSCFindPlatformGroupContainer(vc.viewIfLoaded, 0) ?: vc.viewIfLoaded;
-    NSMutableString *out = [NSMutableString stringWithFormat:@"=== %@ (%s) ===\n", tag, cname];
-    NSUInteger count = 0;
-    for (CALayer *sub in pg.layer.sublayers) {
-        if (++count > 120) break;
-        const char *lcls = class_getName(object_getClass(sub));
-        CGRect f = sub.frame;
-        [out appendFormat:@"%@ {%.0f,%.0f %.0fx%.0f} r=%.1f clip=%d\n",
-         lcls ? @(lcls) : @"?", f.origin.x, f.origin.y, f.size.width, f.size.height, sub.cornerRadius, sub.masksToBounds];
+    BOOL isPushed = (vc.navigationController && vc.navigationController.viewControllers.count > 1);
+    if (!isPushed || vc.viewIfLoaded.bounds.size.height < 400.0) return;
+    static BOOL dumpedPushedReal = NO;
+    if (dumpedPushedReal) return;
+    dumpedPushedReal = YES;
+    NSMutableArray<UIView *> *pgs = [NSMutableArray array];
+    KyoSCCollectPlatformGroupContainers(vc.viewIfLoaded, 0, pgs);
+    NSMutableString *out = [NSMutableString stringWithFormat:@"=== likes_real (%s) pgs=%lu ===\n", cname, (unsigned long)pgs.count];
+    for (UIView *pg in pgs) {
+        [out appendFormat:@"-- PG %@ --\n", NSStringFromCGRect(pg.bounds)];
+        NSUInteger count = 0;
+        for (CALayer *sub in pg.layer.sublayers) {
+            if (++count > 80) break;
+            const char *lcls = class_getName(object_getClass(sub));
+            CGRect f = sub.frame;
+            [out appendFormat:@"  %@ {%.0f,%.0f %.0fx%.0f} r=%.1f bw=%.1f\n",
+             lcls ? @(lcls) : @"?", f.origin.x, f.origin.y, f.size.width, f.size.height, sub.cornerRadius, sub.borderWidth];
+        }
+    }
+    UIView *navHost = KyoSCFindNavBarHostInView(vc.viewIfLoaded, 0);
+    if (navHost) {
+        [out appendFormat:@"-- NAV %@ --\n", NSStringFromCGRect(navHost.bounds)];
+        for (CALayer *sub in navHost.layer.sublayers) {
+            const char *lcls = class_getName(object_getClass(sub));
+            CGRect f = sub.frame;
+            [out appendFormat:@"  %@ {%.0f,%.0f %.0fx%.0f} r=%.1f bw=%.1f z=%.1f\n",
+             lcls ? @(lcls) : @"?", f.origin.x, f.origin.y, f.size.width, f.size.height, sub.cornerRadius, sub.borderWidth, sub.zPosition];
+        }
     }
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     if (docs) {
-        [out writeToFile:[docs stringByAppendingPathComponent:[NSString stringWithFormat:@"kyosc_%@_layers.txt", tag]]
+        [out writeToFile:[docs stringByAppendingPathComponent:@"kyosc_likes_real.txt"]
               atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+}
+
+static void KyoSCFindTrailingIconsRecursive(CALayer *parent, CALayer *navRoot, CGFloat hostW, NSUInteger depth, CGRect *unionRect, NSUInteger *count) {
+    if (!parent || depth > 5) return;
+    for (CALayer *sub in parent.sublayers) {
+        if (sub.hidden || sub.opacity < 0.05) continue;
+        if (sub.name && [sub.name hasPrefix:@"KyoSCGlass"]) continue;
+        id del = sub.delegate;
+        if (del && ([del isKindOfClass:[UIVisualEffectView class]] || [del isKindOfClass:[UIControl class]])) continue;
+        const char *lcls = class_getName(object_getClass(sub));
+        CGRect f = [sub convertRect:sub.bounds toLayer:navRoot];
+        if (lcls && strstr(lcls, "ImageLayer") != NULL &&
+            f.origin.x > hostW * 0.65 &&
+            f.size.width >= 14.0 && f.size.width <= 36.0 &&
+            f.size.height >= 14.0 && f.size.height <= 36.0) {
+            *unionRect = CGRectIsNull(*unionRect) ? f : CGRectUnion(*unionRect, f);
+            (*count)++;
+            if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+            continue;
+        }
+        if (sub.sublayers.count > 0 && f.size.height <= 140.0) {
+            KyoSCFindTrailingIconsRecursive(sub, navRoot, hostW, depth + 1, unionRect, count);
+        }
     }
 }
 
@@ -1187,23 +1438,17 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
                 sub.borderWidth = 0.75;
                 sub.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
             }
-        } else if (strstr(lcls, "ImageLayer") != NULL &&
-                   f.origin.x > hostW * 0.55 &&
-                   f.size.width >= 16.0 && f.size.width <= 32.0 &&
-                   f.size.height >= 16.0 && f.size.height <= 32.0) {
-            // Only count actual icon image layers (never circular backdrops, which stretched single icons into ovals).
-            trailingUnion = CGRectIsNull(trailingUnion) ? f : CGRectUnion(trailingUnion, f);
-            trailingIconCount++;
         } else if (strstr(lcls, "ImageLayer") == NULL &&
                    f.origin.x > hostW * 0.55 &&
-                   f.size.width >= 28.0 && f.size.width <= 46.0 &&
-                   f.size.height >= 28.0 && f.size.height <= 46.0 &&
+                   f.size.width >= 28.0 && f.size.width <= 48.0 &&
+                   f.size.height >= 28.0 && f.size.height <= 48.0 &&
                    sub.cornerRadius >= 12.0) {
             // Strip SoundCloud's opaque dark circular backdrop so only our Liquid Glass circle sits behind the icon.
             sub.backgroundColor = NULL;
             sub.borderWidth = 0.0;
         }
     }
+    KyoSCFindTrailingIconsRecursive(navHost.layer, navHost.layer, hostW, 0, &trailingUnion, &trailingIconCount);
 
     // Add Apple Music bold title only when SoundCloud isn't already drawing text/search there.
     UILabel *titleLbl = objc_getAssociatedObject(navHost, kKyoSCTabTitleKey);
@@ -1273,6 +1518,159 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
     } else if (existingPill) {
         existingPill.hidden = YES;
     }
+
+    // Native Liquid Glass capsule behind navbar Search bar (e.g. "Search 10 tracks" on Your likes)
+    CALayer *navSearchPill = nil;
+    for (CALayer *sub in navHost.layer.sublayers) {
+        if (sub.hidden || sub.opacity < 0.05) continue;
+        if (existingPill && sub == existingPill.layer) continue;
+        const char *lcls = class_getName(object_getClass(sub));
+        if (lcls && (strstr(lcls, "ImageLayer") != NULL || strstr(lcls, "DrawingLayer") != NULL)) continue;
+        CGRect f = sub.frame;
+        if (f.size.width >= 160.0 && f.size.width <= 320.0 && f.size.height >= 30.0 && f.size.height <= 46.0 &&
+            sub.cornerRadius >= f.size.height * 0.35) {
+            navSearchPill = sub;
+            break;
+        }
+    }
+    UIVisualEffectView *navSearchGlass = objc_getAssociatedObject(navHost, kKyoSCNavSearchGlassKey);
+    if (navSearchPill && [KyoSCSettings glassEnabled]) {
+        objc_setAssociatedObject(navSearchPill, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        navSearchPill.backgroundColor = NULL;
+        navSearchPill.borderWidth = 0.0;
+        if (!navSearchGlass) {
+            navSearchGlass = KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, YES);
+            navSearchGlass.layer.zPosition = -1.0;
+            objc_setAssociatedObject(navHost, kKyoSCNavSearchGlassKey, navSearchGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (navSearchGlass.superview != navHost) [navHost insertSubview:navSearchGlass atIndex:0];
+        navSearchGlass.hidden = NO;
+        if (!CGRectEqualToRect(navSearchGlass.frame, navSearchPill.frame)) {
+            navSearchGlass.frame = navSearchPill.frame;
+            KyoSCShapeGlass(navSearchGlass, navSearchPill.frame.size.height * 0.5, YES);
+        }
+        // Replace SoundCloud's flat 32x32 leading Back circle ({{16,65},{32,32}}) with the EXACT same
+        // 40x40 native UIGlassEffect (white@0.06) used by Search and Filter!
+        CGRect backIconRect = CGRectNull;
+        for (CALayer *sub in navHost.layer.sublayers) {
+            if (sub.hidden || sub.opacity < 0.05) continue;
+            CGRect f = sub.frame;
+            if (f.origin.x <= 26.0 && f.size.width >= 26.0 && f.size.width <= 42.0 &&
+                fabs(f.size.width - f.size.height) <= 3.0 && sub.cornerRadius >= f.size.width * 0.40) {
+                const char *lcls = class_getName(object_getClass(sub));
+                if (lcls && strcmp(lcls, "CALayer") == 0) {
+                    objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sub.backgroundColor = NULL;
+                    sub.borderWidth = 0.0;
+                    backIconRect = f;
+                    if (sub.sublayers.count > 0 && sub.zPosition < 2.0) sub.zPosition = 2.0;
+                }
+            }
+        }
+        UIVisualEffectView *backGlass = objc_getAssociatedObject(navHost, kKyoSCNavBackGlassKey);
+        if (!CGRectIsNull(backIconRect)) {
+            if (!backGlass) {
+                backGlass = KyoSCMakeGlassView(20.0, YES, YES, [UIColor colorWithWhite:1.0 alpha:0.06]);
+                backGlass.userInteractionEnabled = NO;
+                backGlass.layer.zPosition = -1.0;
+                objc_setAssociatedObject(navHost, kKyoSCNavBackGlassKey, backGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (backGlass.superview != navHost) [navHost insertSubview:backGlass atIndex:0];
+            backGlass.hidden = NO;
+            CGFloat bh = 40.0;
+            CGRect bf = CGRectMake(round(CGRectGetMidX(backIconRect) - bh * 0.5),
+                                   round(CGRectGetMidY(navSearchPill.frame) - bh * 0.5),
+                                   bh, bh);
+            if (!CGRectEqualToRect(backGlass.frame, bf)) {
+                backGlass.frame = bf;
+                KyoSCShapeGlass(backGlass, bh * 0.5, YES);
+            }
+        } else if (backGlass) {
+            backGlass.hidden = YES;
+        }
+        // Fallback: if trailing filter icon (≡) on Your likes wasn't matched recursively,
+        // center its 40x40 native UIGlassEffect circle right in the gap to the right of the Search bar!
+        if (!canPlaceGlass && (hostW - CGRectGetMaxX(navSearchPill.frame)) >= 44.0) {
+            UIVisualEffectView *pill = existingPill;
+            if (!pill) {
+                pill = KyoSCMakeGlassView(20.0, YES, YES, [UIColor colorWithWhite:1.0 alpha:0.06]);
+                pill.userInteractionEnabled = NO;
+                pill.layer.zPosition = -1.0;
+                objc_setAssociatedObject(navHost, kKyoSCTabGlassPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (pill.superview != navHost) [navHost insertSubview:pill atIndex:0];
+            pill.hidden = NO;
+            CGFloat pillH = 40.0;
+            CGFloat cx = (CGRectGetMaxX(navSearchPill.frame) + (hostW - 8.0)) * 0.5;
+            CGFloat cy = CGRectGetMidY(navSearchPill.frame);
+            CGRect pf = CGRectMake(round(cx - pillH * 0.5), round(cy - pillH * 0.5), pillH, pillH);
+            if (!CGRectEqualToRect(pill.frame, pf)) {
+                pill.frame = pf;
+                KyoSCShapeGlass(pill, pillH * 0.5, YES);
+            }
+            static BOOL dumpedNavOnce = NO;
+            if (!dumpedNavOnce) {
+                dumpedNavOnce = YES;
+                NSMutableString *nout = [NSMutableString stringWithFormat:@"navHost=%@ search=%@ gap=%.0f\n", NSStringFromCGRect(navHost.bounds), NSStringFromCGRect(navSearchPill.frame), hostW - CGRectGetMaxX(navSearchPill.frame)];
+                for (CALayer *s in navHost.layer.sublayers) {
+                    const char *sc = class_getName(object_getClass(s));
+                    [nout appendFormat:@"  %@ %@ r=%.1f subs=%lu\n", sc ? @(sc) : @"?", NSStringFromCGRect(s.frame), s.cornerRadius, (unsigned long)s.sublayers.count];
+                }
+                NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                if (docs) [nout writeToFile:[docs stringByAppendingPathComponent:@"kyosc_likes_nav.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
+        }
+    } else if (navSearchGlass) {
+        navSearchGlass.hidden = YES;
+    }
+
+    // 1-tap native Liquid Glass "KyoSC Settings" circle button on Library right beside the native gear icon!
+    // Use plain UIControl + non-autoresizing UIGlassEffect (avoids CGRectZero FlexibleWidth doubling to 80x80!).
+    UIControl *settingsBtn = objc_getAssociatedObject(navHost, kKyoSCLibrarySettingsBtnKey);
+    if ([fallbackTitle isEqualToString:@"Library"]) {
+        if (!settingsBtn) {
+            settingsBtn = [[UIControl alloc] initWithFrame:CGRectMake(0.0, 0.0, 40.0, 40.0)];
+            UIVisualEffectView *bg = KyoSCMakeGlassView(20.0, YES, YES, [UIColor colorWithWhite:1.0 alpha:0.06]);
+            bg.userInteractionEnabled = NO;
+            bg.tag = 9921;
+            bg.autoresizingMask = UIViewAutoresizingNone;
+            bg.frame = CGRectMake(0.0, 0.0, 40.0, 40.0);
+            [settingsBtn insertSubview:bg atIndex:0];
+
+            UIImageSymbolConfiguration *ic = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+            UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3" withConfiguration:ic]];
+            icon.tintColor = [UIColor whiteColor];
+            icon.contentMode = UIViewContentModeCenter;
+            icon.userInteractionEnabled = NO;
+            icon.tag = 9922;
+            icon.frame = CGRectMake(0.0, 0.0, 40.0, 40.0);
+            [settingsBtn addSubview:icon];
+
+            settingsBtn.layer.zPosition = 10.0;
+            [settingsBtn addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                [KyoSCSettings presentFromViewController:vc];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            objc_setAssociatedObject(navHost, kKyoSCLibrarySettingsBtnKey, settingsBtn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (settingsBtn.superview != navHost) [navHost addSubview:settingsBtn];
+        [navHost bringSubviewToFront:settingsBtn];
+        settingsBtn.hidden = NO;
+        CGFloat btnY = CGRectIsEmpty(avatarRect) ? 55.0 : round(avatarMidY - 20.0);
+        CGFloat rightGearLeft = CGRectIsNull(trailingUnion) ? (hostW - 56.0) : (CGRectGetMidX(trailingUnion) - 20.0);
+        CGRect btnFrame = CGRectMake(round(rightGearLeft - 48.0), btnY, 40.0, 40.0);
+        if (!CGRectEqualToRect(settingsBtn.frame, btnFrame)) {
+            settingsBtn.frame = btnFrame;
+        }
+        UIView *bg = [settingsBtn viewWithTag:9921];
+        if (bg) {
+            bg.frame = settingsBtn.bounds;
+            KyoSCShapeGlass(bg, 20.0, YES);
+        }
+        UIView *icon = [settingsBtn viewWithTag:9922];
+        if (icon) icon.frame = settingsBtn.bounds;
+    } else if (settingsBtn) {
+        settingsBtn.hidden = YES;
+    }
 }
 
 %group ChromaBarBackgroundHooks
@@ -1297,8 +1695,16 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
 - (void)layoutSubviews {
     %orig;
     UIView *selfView = (UIView *)self;
-    if (selfView.window && objc_getAssociatedObject(selfView, kKyoSCIsDetailContainerKey)) {
+    if (!selfView.window || ![KyoSCSettings glassEnabled]) return;
+    NSNumber *role = objc_getAssociatedObject(selfView, kKyoSCContainerRoleKey);
+    if (!role) return;
+    if (role.integerValue == 1) {
         KyoSCApplyHeroActionRowGlassToContainer(selfView);
+        KyoSCApplyHorizontalChipGlassInTree(selfView, 0);
+    } else if (role.integerValue == 2) {
+        KyoSCApplyHomeGlassToContainer(selfView);
+    } else if (role.integerValue == 3) {
+        KyoSCApplyLibraryGlassToContainer(selfView);
     }
 }
 
@@ -1322,7 +1728,12 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
     NSString *title = nil;
     if (KyoSCShouldStyleHeaderForVCClass(self, cname, &title) || isPushed) {
         KyoSCApplyTabHeaderGlass(self, title);
-        if (isPushed || strstr(cname, "Playlist") != NULL || strstr(cname, "Detail") != NULL || strstr(cname, "Album") != NULL) {
+        if ([title isEqualToString:@"Home"]) {
+            KyoSCApplyHomeGlass(self);
+        } else if ([title isEqualToString:@"Library"]) {
+            KyoSCApplyLibraryGlass(self);
+        } else if (isPushed || strstr(cname, "Playlist") != NULL || strstr(cname, "Detail") != NULL ||
+                   strstr(cname, "Album") != NULL || strstr(cname, "LikedTracks") != NULL) {
             KyoSCApplyHeroActionRowGlass(self);
         }
         KyoSCDumpDetailLayersOnce(self, cname);
