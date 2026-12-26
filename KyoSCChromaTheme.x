@@ -513,7 +513,11 @@ static void KyoSCSoftenScrollEdges(UIScrollView *scrollView) {
 }
 
 - (void)setBounds:(CGRect)bounds {
+    CGSize prevSize = self.bounds.size;
     %orig;
+    if (prevSize.width == bounds.size.width && prevSize.height == bounds.size.height) {
+        return;
+    }
     if (self.borderWidth > 0.0 && self.borderWidth <= 2.0 && KyoSCIsCoverBorderOverlay(self)) {
         self.borderWidth = 0.0;
         self.borderColor = NULL;
@@ -561,11 +565,6 @@ static void KyoSCSoftenScrollEdges(UIScrollView *scrollView) {
 %hook UIScrollView
 
 - (void)didMoveToWindow {
-    %orig;
-    if (self.window) KyoSCSoftenScrollEdges(self);
-}
-
-- (void)layoutSubviews {
     %orig;
     if (self.window) KyoSCSoftenScrollEdges(self);
 }
@@ -797,6 +796,8 @@ static const void *kKyoSCContainerRoleKey = &kKyoSCContainerRoleKey; // 1=Detail
 static const void *kKyoSCHomeLikesGlassKey = &kKyoSCHomeLikesGlassKey;
 static const void *kKyoSCHomeLikesShuffleGlassKey = &kKyoSCHomeLikesShuffleGlassKey;
 static const void *kKyoSCHomeTilesGlassKey = &kKyoSCHomeTilesGlassKey;
+static const void *kKyoSCHomeHotCardGlassKey = &kKyoSCHomeHotCardGlassKey;
+static const void *kKyoSCLibraryTransferGlassKey = &kKyoSCLibraryTransferGlassKey;
 static const void *kKyoSCLibraryCardGlassKey = &kKyoSCLibraryCardGlassKey;
 static const void *kKyoSCLibrarySettingsBtnKey = &kKyoSCLibrarySettingsBtnKey;
 static const void *kKyoSCNavSearchGlassKey = &kKyoSCNavSearchGlassKey;
@@ -1193,33 +1194,67 @@ static void KyoSCApplyHomeGlassToContainer(UIView *pg) {
         //    Exact rounded rect r=16.0 (NOT capsule r=26!) + mini cover rounded to r=10.0 continuous.
         if (f.origin.y >= 80.0 && f.origin.y <= 240.0 && f.size.width >= 140.0 && f.size.width <= 200.0 &&
             f.size.height >= 44.0 && f.size.height <= 68.0) {
+            const char *lcls = class_getName(object_getClass(sub));
             [tileRects addObject:[NSValue valueWithCGRect:f]];
-            for (CALayer *inner in sub.sublayers) {
-                const char *icls = class_getName(object_getClass(inner));
-                if (icls && strcmp(icls, "CALayer") == 0 && fabs(inner.bounds.size.width - f.size.width) <= 2.0) {
-                    objc_setAssociatedObject(inner, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    inner.backgroundColor = NULL;
-                    inner.borderWidth = 0.0;
-                    inner.cornerRadius = 16.0;
-                    inner.cornerCurve = kCACornerCurveContinuous;
-                    inner.masksToBounds = YES;
-                } else {
-                    if (inner.zPosition < 2.0) inner.zPosition = 2.0;
-                    if (inner.bounds.size.width >= 30.0 && inner.bounds.size.width <= 44.0 &&
-                        fabs(inner.bounds.size.width - inner.bounds.size.height) <= 3.0) {
-                        inner.cornerRadius = 10.0;
+            if (lcls && strcmp(lcls, "CALayer") == 0 && sub.sublayers.count == 0 && !sub.contents) {
+                objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sub.backgroundColor = NULL;
+                sub.borderWidth = 0.0;
+                sub.cornerRadius = 16.0;
+                sub.cornerCurve = kCACornerCurveContinuous;
+                sub.masksToBounds = YES;
+            } else {
+                for (CALayer *inner in sub.sublayers) {
+                    const char *icls = class_getName(object_getClass(inner));
+                    if (icls && strcmp(icls, "CALayer") == 0 && fabs(inner.bounds.size.width - f.size.width) <= 2.0 &&
+                        inner.sublayers.count == 0 && !inner.contents) {
+                        objc_setAssociatedObject(inner, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        inner.backgroundColor = NULL;
+                        inner.borderWidth = 0.0;
+                        inner.cornerRadius = 16.0;
                         inner.cornerCurve = kCACornerCurveContinuous;
                         inner.masksToBounds = YES;
-                        inner.borderWidth = 0.0;
-                        for (CALayer *leaf in inner.sublayers) {
-                            leaf.cornerRadius = 10.0;
-                            leaf.cornerCurve = kCACornerCurveContinuous;
-                            leaf.masksToBounds = YES;
+                    } else {
+                        if (inner.zPosition < 2.0) inner.zPosition = 2.0;
+                        if (inner.bounds.size.width >= 30.0 && inner.bounds.size.width <= 44.0 &&
+                            fabs(inner.bounds.size.width - inner.bounds.size.height) <= 3.0) {
+                            inner.cornerRadius = 10.0;
+                            inner.cornerCurve = kCACornerCurveContinuous;
+                            inner.masksToBounds = YES;
+                            inner.borderWidth = 0.0;
+                            for (CALayer *leaf in inner.sublayers) {
+                                leaf.cornerRadius = 10.0;
+                                leaf.cornerCurve = kCACornerCurveContinuous;
+                                leaf.masksToBounds = YES;
+                            }
                         }
                     }
                 }
+                if (sub.zPosition < 2.0) sub.zPosition = 2.0;
             }
-            if (sub.zPosition < 2.0) sub.zPosition = 2.0;
+        }
+    }
+
+    // Ensure sibling content layers (artwork/text) belonging to leaf-background shortcut tiles sit ABOVE the glass (z=2.0)
+    if (tileRects.count) {
+        for (CALayer *sib in pg.layer.sublayers) {
+            if (sib.hidden || KyoSCIsInjectedGlassLayer(sib, pg)) continue;
+            if (objc_getAssociatedObject(sib, kKyoSCReplacedByRealGlassKey)) continue;
+            CGRect sf = sib.frame;
+            if (sf.size.width >= 140.0) continue; // skip tile containers themselves
+            CGPoint mid = CGPointMake(CGRectGetMidX(sf), CGRectGetMidY(sf));
+            for (NSValue *tv in tileRects) {
+                if (CGRectContainsPoint(tv.CGRectValue, mid)) {
+                    if (sib.zPosition < 2.0) sib.zPosition = 2.0;
+                    if (sf.size.width >= 30.0 && sf.size.width <= 44.0 && fabs(sf.size.width - sf.size.height) <= 3.0) {
+                        sib.cornerRadius = 10.0;
+                        sib.cornerCurve = kCACornerCurveContinuous;
+                        sib.masksToBounds = YES;
+                        sib.borderWidth = 0.0;
+                    }
+                    break;
+                }
+            }
         }
     }
 
@@ -1268,6 +1303,53 @@ static void KyoSCApplyHomeGlassToContainer(UIView *pg) {
 
     // Also upgrade Home's horizontal genre/mood chips strip to native glass
     KyoSCApplyHorizontalChipGlassInTree(pg, 0);
+
+    // Upgrade full-width "Hot For You" banner card on Home to native Liquid Glass with r=18 continuous corners
+    NSMutableArray<NSValue *> *hotRects = [NSMutableArray array];
+    for (CALayer *sub in pg.layer.sublayers) {
+        if (sub.hidden || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
+        CGRect f = sub.frame;
+        if (f.origin.y >= 260.0 && f.size.width >= pgW - 48.0 && f.size.height >= 100.0 && f.size.height <= 165.0) {
+            const char *lcls = class_getName(object_getClass(sub));
+            BOOL isCardBg = (lcls && (strstr(lcls, "GradientLayer") != NULL || strcmp(lcls, "CALayer") == 0));
+            if (isCardBg) {
+                sub.cornerRadius = 18.0;
+                sub.cornerCurve = kCACornerCurveContinuous;
+                sub.masksToBounds = YES;
+                sub.borderWidth = 0.0;
+                if (strstr(lcls, "GradientLayer") != NULL) {
+                    sub.opacity = 0.55f;
+                    sub.zPosition = 0.6;
+                } else if (sub.sublayers.count == 0 && !sub.contents) {
+                    objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sub.backgroundColor = NULL;
+                } else {
+                    sub.zPosition = 2.0;
+                }
+                for (CALayer *inner in sub.sublayers) {
+                    inner.cornerRadius = 18.0;
+                    inner.cornerCurve = kCACornerCurveContinuous;
+                    inner.masksToBounds = YES;
+                    inner.borderWidth = 0.0;
+                }
+                [hotRects addObject:[NSValue valueWithCGRect:f]];
+            }
+        }
+    }
+    NSMutableArray<UIVisualEffectView *> *hotPool = objc_getAssociatedObject(pg, kKyoSCHomeHotCardGlassKey);
+    if (!hotPool && hotRects.count) {
+        hotPool = [NSMutableArray array];
+        objc_setAssociatedObject(pg, kKyoSCHomeHotCardGlassKey, hotPool, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    while (hotPool.count < hotRects.count) {
+        [hotPool addObject:KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, NO)];
+    }
+    for (NSUInteger i = 0; i < hotPool.count; i++) {
+        UIVisualEffectView *g = hotPool[i];
+        if (i >= hotRects.count) { g.hidden = YES; continue; }
+        g.hidden = NO;
+        KyoSCLayoutNativeOverlayGlass(pg, g, hotRects[i].CGRectValue, 18.0, NO);
+    }
 }
 
 // Keep Library clean pure OLED #000000 (no glass slabs or row pills);
@@ -1292,6 +1374,60 @@ static void KyoSCApplyLibraryGlassToContainer(UIView *pg) {
             [p removeFromSuperview];
         }
         objc_setAssociatedObject(pg, kKyoSCLibraryRowPillsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // Upgrade ONLY the "Transfer your faves" card on Library (height 88..135pt; skips ~74pt Listening history rows).
+    // Insert UIGlassEffect strictly BEHIND the card content so text and the Import button stay crisp on top.
+    NSMutableArray<UIVisualEffectView *> *transferPool = objc_getAssociatedObject(pg, kKyoSCLibraryTransferGlassKey);
+    if (![KyoSCSettings glassEnabled] || ![KyoSCSettings libraryGlassEnabled] || pg.bounds.size.width < 300.0) {
+        if (transferPool) {
+            for (UIVisualEffectView *g in transferPool) [g removeFromSuperview];
+            objc_setAssociatedObject(pg, kKyoSCLibraryTransferGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    CGFloat pgW = pg.bounds.size.width;
+    NSMutableArray<NSValue *> *transferRects = [NSMutableArray array];
+    for (CALayer *sub in pg.layer.sublayers) {
+        if (sub.hidden || KyoSCIsInjectedGlassLayer(sub, pg)) continue;
+        CGRect f = sub.frame;
+        if (f.origin.y >= 160.0 && f.size.width >= pgW - 48.0 && f.size.height >= 88.0 && f.size.height <= 135.0) {
+            const char *lcls = class_getName(object_getClass(sub));
+            if (lcls && (strcmp(lcls, "CALayer") == 0 || strstr(lcls, "GradientLayer") != NULL) &&
+                sub.sublayers.count == 0 && !sub.contents) {
+                objc_setAssociatedObject(sub, kKyoSCReplacedByRealGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sub.backgroundColor = NULL;
+                sub.borderWidth = 0.0;
+                sub.cornerRadius = 18.0;
+                sub.cornerCurve = kCACornerCurveContinuous;
+                sub.masksToBounds = YES;
+                [transferRects addObject:[NSValue valueWithCGRect:f]];
+            }
+        }
+    }
+    if (!transferPool && transferRects.count) {
+        transferPool = [NSMutableArray array];
+        objc_setAssociatedObject(pg, kKyoSCLibraryTransferGlassKey, transferPool, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    while (transferPool.count < transferRects.count) {
+        [transferPool addObject:KyoSCMakeNativeOverlayGlass([UIColor colorWithWhite:1.0 alpha:0.06], NO, NO)];
+    }
+    for (NSUInteger i = 0; i < transferPool.count; i++) {
+        UIVisualEffectView *g = transferPool[i];
+        if (i >= transferRects.count) { g.hidden = YES; continue; }
+        CGRect rect = transferRects[i].CGRectValue;
+        g.hidden = NO;
+        KyoSCLayoutNativeOverlayGlass(pg, g, rect, 18.0, NO);
+        for (CALayer *sib in pg.layer.sublayers) {
+            if (sib.hidden || KyoSCIsInjectedGlassLayer(sib, pg)) continue;
+            if (objc_getAssociatedObject(sib, kKyoSCReplacedByRealGlassKey)) continue;
+            CGRect sf = sib.frame;
+            if (CGRectEqualToRect(sf, rect)) continue;
+            CGPoint mid = CGPointMake(CGRectGetMidX(sf), CGRectGetMidY(sf));
+            if (CGRectContainsPoint(rect, mid)) {
+                if (sib.zPosition < 2.0) sib.zPosition = 2.0;
+            }
+        }
     }
 }
 
@@ -1471,6 +1607,25 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
         }
         titleLbl.hidden = NO;
         CGFloat titleX = CGRectIsEmpty(avatarRect) ? 16.0 : CGRectGetMaxX(avatarRect) + 12.0;
+        if ([fallbackTitle isEqualToString:@"Home"] && !CGRectIsEmpty(avatarRect)) {
+            CGFloat studioMaxX = 0.0;
+            for (CALayer *sub in navHost.layer.sublayers) {
+                if (sub.hidden || sub.opacity < 0.05) continue;
+                if (sub == titleLbl.layer || (existingPill && sub == existingPill.layer)) continue;
+                if (KyoSCIsInjectedGlassLayer(sub, navHost)) continue;
+                CGRect f = sub.frame;
+                if (f.size.width >= 36.0 && f.size.width <= 180.0 &&
+                    f.size.height >= 24.0 && f.size.height <= 46.0 &&
+                    CGRectGetMinX(f) >= CGRectGetMaxX(avatarRect) - 4.0 &&
+                    CGRectGetMaxX(f) <= hostW * 0.62 &&
+                    fabs(CGRectGetMidY(f) - avatarMidY) <= 14.0) {
+                    studioMaxX = MAX(studioMaxX, CGRectGetMaxX(f));
+                }
+            }
+            if (studioMaxX > 0.0) {
+                titleX = MAX(titleX, studioMaxX + 12.0);
+            }
+        }
         CGFloat titleW = titleLbl.bounds.size.width;
         CGFloat titleH = titleLbl.bounds.size.height;
         CGRect titleFrame = CGRectMake(titleX, round(avatarMidY - titleH * 0.5), titleW, titleH);
@@ -1689,6 +1844,20 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
 %end
 %end
 
+static const void *kKyoSCLastLayoutTimeKey = &kKyoSCLastLayoutTimeKey;
+static const void *kKyoSCLastSublayerCountKey = &kKyoSCLastSublayerCountKey;
+
+static BOOL KyoSCIsEnclosingScrollViewScrolling(UIView *view) {
+    UIView *v = view.superview;
+    for (int i = 0; i < 6 && v; i++, v = v.superview) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            if (sv.isDragging || sv.isDecelerating || sv.isTracking) return YES;
+        }
+    }
+    return NO;
+}
+
 %group ChromaPlatformContainerHooks
 %hook _TtCC7SwiftUI17HostingScrollView22PlatformGroupContainer
 
@@ -1698,6 +1867,26 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
     if (!selfView.window || ![KyoSCSettings glassEnabled]) return;
     NSNumber *role = objc_getAssociatedObject(selfView, kKyoSCContainerRoleKey);
     if (!role) return;
+
+    // Never run expensive layer-tree glass sweeps on every scroll frame (critical in Low Power Mode).
+    NSUInteger subCount = selfView.layer.sublayers.count;
+    NSNumber *lastCount = objc_getAssociatedObject(selfView, kKyoSCLastSublayerCountKey);
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *lastTime = objc_getAssociatedObject(selfView, kKyoSCLastLayoutTimeKey);
+    BOOL lowPower = [NSProcessInfo processInfo].lowPowerModeEnabled;
+    CFTimeInterval minInterval = lowPower ? 0.45 : 0.20;
+    BOOL scrolling = KyoSCIsEnclosingScrollViewScrolling(selfView);
+    if (scrolling && lastTime && (now - lastTime.doubleValue) < (lowPower ? 0.60 : 0.30)) {
+        return;
+    }
+    if (lastCount && lastCount.unsignedIntegerValue == subCount && lastTime && (now - lastTime.doubleValue) < minInterval) {
+        return;
+    }
+    objc_setAssociatedObject(selfView, kKyoSCLastLayoutTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(selfView, kKyoSCLastSublayerCountKey, @(subCount), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if (role.integerValue == 1) {
         KyoSCApplyHeroActionRowGlassToContainer(selfView);
         KyoSCApplyHorizontalChipGlassInTree(selfView, 0);
@@ -1706,6 +1895,7 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
     } else if (role.integerValue == 3) {
         KyoSCApplyLibraryGlassToContainer(selfView);
     }
+    [CATransaction commit];
 }
 
 %end
@@ -1727,6 +1917,15 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
     BOOL isPushed = (self.navigationController && self.navigationController.viewControllers.count > 1);
     NSString *title = nil;
     if (KyoSCShouldStyleHeaderForVCClass(self, cname, &title) || isPushed) {
+        CFTimeInterval now = CACurrentMediaTime();
+        NSNumber *lastVC = objc_getAssociatedObject(self, kKyoSCLastLayoutTimeKey);
+        CFTimeInterval minGap = [NSProcessInfo processInfo].lowPowerModeEnabled ? 0.30 : 0.12;
+        if (lastVC && (now - lastVC.doubleValue) < minGap) {
+            return;
+        }
+        objc_setAssociatedObject(self, kKyoSCLastLayoutTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         KyoSCApplyTabHeaderGlass(self, title);
         if ([title isEqualToString:@"Home"]) {
             KyoSCApplyHomeGlass(self);
@@ -1736,6 +1935,7 @@ static void KyoSCApplyTabHeaderGlass(UIViewController *vc, NSString * _Nullable 
                    strstr(cname, "Album") != NULL || strstr(cname, "LikedTracks") != NULL) {
             KyoSCApplyHeroActionRowGlass(self);
         }
+        [CATransaction commit];
         KyoSCDumpDetailLayersOnce(self, cname);
     }
 }

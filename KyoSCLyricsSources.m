@@ -168,9 +168,11 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
     KyoSCTTMLPart _part, _reading;
     NSString *_language;
     NSMutableString *_plain;
+    NSMutableString *_backingPlain;
     NSMutableString *_word;
     NSInteger _wordStart, _wordEnd;
     NSUInteger _spanDepth, _bgDepth, _wordDepth;
+    BOOL _byModel;
 }
 
 - (instancetype)init {
@@ -192,6 +194,7 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
     _word = nil;
     _spanDepth = _bgDepth = _wordDepth = 0;
     _plain = [NSMutableString string];
+    _backingPlain = [NSMutableString string];
 }
 
 - (KyoSCTTMLContainer *)top {
@@ -200,6 +203,12 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
 
 - (void)parser:(NSXMLParser *)parser didStartElement:(NSString *)element namespaceURI:(NSString *)uri
  qualifiedName:(NSString *)qualified attributes:(NSDictionary<NSString *, NSString *> *)attributes {
+    if ([element isEqualToString:@"tt"]) {
+        if ([attributes[@"lrc:byModel"] isEqualToString:@"true"]) {
+            _byModel = YES;
+        }
+        return;
+    }
     if ([element isEqualToString:@"p"]) {
         [self openLine];
         _reading = KyoSCTTMLPartNone;
@@ -224,6 +233,11 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
     if (![element isEqualToString:@"span"] || !_stack.count) return;
     _spanDepth++;
     NSString *role = attributes[@"ttm:role"] ?: attributes[@"role"];
+    if (!role) {
+        for (NSString *k in attributes) {
+            if ([k hasSuffix:@":role"]) { role = attributes[k]; break; }
+        }
+    }
     if ([role isEqualToString:@"x-bg"] && !_backing) {
         _backing = [KyoSCTTMLContainer new];
         [_stack addObject:_backing];
@@ -241,7 +255,11 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
 
 - (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)characters {
     if (!_stack.count) return;
-    [_plain appendString:characters];
+    if (_bgDepth > 0) {
+        [_backingPlain appendString:characters];
+    } else {
+        [_plain appendString:characters];
+    }
     if (_word) {
         [_word appendString:characters];
         return;
@@ -299,6 +317,54 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
     return line;
 }
 
+- (void)splitInferredBackingOnLine:(KyoSCKaraokeLine *)line {
+    if (!line || line.backing || line.words.count < 3) return;
+    NSArray<KyoSCKaraokeWord *> *words = line.words;
+    NSUInteger splitIdx = NSNotFound;
+
+    // 1. Trailing parenthesized backing vocal: "Main line (backing vocal)"
+    if ([words.lastObject.text hasSuffix:@")"]) {
+        for (NSUInteger i = words.count - 1; i >= 1; i--) {
+            if ([words[i].text hasPrefix:@"("]) {
+                splitIdx = i;
+                break;
+            }
+        }
+    }
+
+    // 2. lrc.red / BiniLyrics byModel TTML strips ttm:role="x-bg" and merges backing
+    //    vocals directly into <p> starting with a mid-line TitleCase word after an unpunctuated word.
+    if (splitIdx == NSNotFound && _byModel) {
+        NSCharacterSet *upper = NSCharacterSet.uppercaseLetterCharacterSet;
+        NSCharacterSet *lower = NSCharacterSet.lowercaseLetterCharacterSet;
+        NSCharacterSet *alnum = NSCharacterSet.alphanumericCharacterSet;
+        for (NSUInteger i = 2; i < words.count; i++) {
+            NSString *prev = words[i - 1].text;
+            NSString *curr = words[i].text;
+            if (prev.length == 0 || curr.length < 2) continue;
+            unichar prevLast = [prev characterAtIndex:prev.length - 1];
+            if (![alnum characterIsMember:prevLast]) continue;
+            unichar c0 = [curr characterAtIndex:0];
+            unichar c1 = [curr characterAtIndex:1];
+            if ([upper characterIsMember:c0] && [lower characterIsMember:c1]) {
+                splitIdx = i;
+                break;
+            }
+        }
+    }
+
+    if (splitIdx == NSNotFound || splitIdx == 0 || splitIdx >= words.count) return;
+    NSArray<KyoSCKaraokeWord *> *mainWords = [words subarrayWithRange:NSMakeRange(0, splitIdx)];
+    NSArray<KyoSCKaraokeWord *> *bgWords = [words subarrayWithRange:NSMakeRange(splitIdx, words.count - splitIdx)];
+    if (!mainWords.count || !bgWords.count) return;
+    line.words = mainWords;
+    line.end = MAX(mainWords.lastObject.end, line.start);
+    KyoSCKaraokeLine *bg = [self lineFrom:bgWords];
+    bg.timing = line.timing;
+    bg.align = line.align;
+    line.backing = bg;
+}
+
 - (void)finishLine {
     KyoSCTTMLContainer *main = _stack.firstObject;
     KyoSCKaraokeLine *line = [self lineFrom:main.words];
@@ -308,11 +374,17 @@ typedef NS_ENUM(NSInteger, KyoSCTTMLPart) {
         NSInteger end = MAX(_lineEnd, _lineStart);
         line = [KyoSCKaraokeEstimatedLines(@[@(_lineStart), @(end)], @[text, @""]) firstObject];
         if (!line) return;
+        NSString *bgText = [_backingPlain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (bgText.length) {
+            line.backing = [KyoSCKaraokeEstimatedLines(@[@(_lineStart), @(end)], @[bgText, @""]) firstObject];
+        }
+    } else {
+        line.backing = [self lineFrom:_backing.words];
     }
     if (_lineStart >= 0) line.start = _lineStart;
-    if (_lineEnd > line.start) line.end = _lineEnd;
+    if (_lineEnd > line.start && !line.backing) line.end = _lineEnd;
     line.voice = _voice;
-    line.backing = [self lineFrom:_backing.words];
+    [self splitInferredBackingOnLine:line];
     [_lines addObject:line];
     [_keys addObject:_key ?: (id)NSNull.null];
 }
@@ -983,26 +1055,46 @@ static KyoSCLyricsResult *lrcResultFrom(NSDictionary *record) {
     return res.karaokeLines ? res : nil;
 }
 
+static NSInteger lrcDurationSeconds(NSDictionary *record) {
+    id duration = record[@"duration"];
+    return [duration isKindOfClass:NSNumber.class] ? (NSInteger)[(NSNumber *)duration doubleValue] : 0;
+}
+
+static NSUInteger lrcTextLength(NSDictionary *record) {
+    id synced = record[@"syncedLyrics"];
+    if ([synced isKindOfClass:NSString.class] && [(NSString *)synced length]) {
+        return [(NSString *)synced length];
+    }
+    id plain = record[@"plainLyrics"];
+    if ([plain isKindOfClass:NSString.class]) {
+        return [(NSString *)plain length];
+    }
+    return 0;
+}
+
 static BOOL lrcBetterRecord(NSDictionary *record, NSDictionary *best, NSInteger seconds) {
     if (!best) return YES;
     BOOL synced = [record[@"syncedLyrics"] isKindOfClass:NSString.class] && [record[@"syncedLyrics"] length];
     BOOL wasSynced = [best[@"syncedLyrics"] isKindOfClass:NSString.class] && [best[@"syncedLyrics"] length];
     if (synced != wasSynced) return synced;
     if (seconds > 0) {
-        NSInteger off = labs((NSInteger)[record[@"duration"] doubleValue] - seconds);
-        NSInteger wasOff = labs((NSInteger)[best[@"duration"] doubleValue] - seconds);
-        return off < wasOff;
+        NSInteger length = lrcDurationSeconds(record);
+        NSInteger wasLength = lrcDurationSeconds(best);
+        if (length > 0 && wasLength > 0) {
+            return labs(length - seconds) < labs(wasLength - seconds);
+        }
+        if (length > 0 != wasLength > 0) {
+            return length > 0;
+        }
     }
-    NSString *text = record[@"syncedLyrics"] ?: record[@"plainLyrics"] ?: @"";
-    NSString *wasText = best[@"syncedLyrics"] ?: best[@"plainLyrics"] ?: @"";
-    return [text isKindOfClass:NSString.class] && [text length] > [wasText length];
+    return lrcTextLength(record) > lrcTextLength(best);
 }
 
 static NSDictionary *lrcBestOf(id found, NSInteger seconds) {
     NSDictionary *best = nil;
     for (NSDictionary *record in [found isKindOfClass:NSArray.class] ? found : @[]) {
         if (![record isKindOfClass:NSDictionary.class]) continue;
-        NSInteger length = (NSInteger)[record[@"duration"] doubleValue];
+        NSInteger length = lrcDurationSeconds(record);
         if (seconds > 0 && length > 0 && labs(length - seconds) > kLrcLengthSlack) continue;
         if (lrcBetterRecord(record, best, seconds)) best = record;
     }

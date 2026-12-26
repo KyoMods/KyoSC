@@ -40,6 +40,12 @@
 - (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion;
 @end
 
+@interface TrackPlayerViewController : UIViewController
+@property (nonatomic, readonly, nullable) UIControl *openCommentsButton;
+- (void)openComments;
+- (void)openComments:(nullable id)sender;
+@end
+
 @interface KyoSCStateTransitionCompat : NSObject
 - (NSInteger)state;
 - (NSUInteger)reason;
@@ -67,7 +73,9 @@ static const void *kKyoSCDockKey = &kKyoSCDockKey;
 static const void *kKyoSCPlayerKey = &kKyoSCPlayerKey;
 static const void *kKyoSCLauncherKey = &kKyoSCLauncherKey;
 static BOOL gKyoSCAllowNativePlayer = NO;
+static BOOL gKyoSCAutoOpenComments = NO;
 static __weak _TtC10SoundCloud20RootTabBarController *gKyoSCRootTabBar = nil;
+static id gKyoSCPlayerLauncher = nil;
 
 static void KyoSCSuppressNativeTabBar(UITabBar *tabBar) {
     if (!tabBar) return;
@@ -317,14 +325,56 @@ static void KyoSCDumpTabVC(_TtC10SoundCloud20RootTabBarController *root, NSUInte
         }];
         [weakSelf.dockView refreshPlaybackState];
     };
-    playerVC.onRequestNativePlayer = ^{
+    __weak KyoSCGlassPlayerViewController *weakPlayerVC = playerVC;
+    void (^openNativePlayer)(void) = ^{
         _TtC10SoundCloud20RootTabBarController *strongRoot = weakSelf.rootController ?: gKyoSCRootTabBar;
-        id launcher = strongRoot ? objc_getAssociatedObject(strongRoot, kKyoSCLauncherKey) : nil;
-        if (strongRoot && launcher && [launcher respondsToSelector:@selector(launchFromSourceViewController:animated:completion:)]) {
-            gKyoSCAllowNativePlayer = YES;
-            [launcher launchFromSourceViewController:strongRoot animated:YES completion:nil];
-            gKyoSCAllowNativePlayer = NO;
+        if (!strongRoot) return;
+        id launcher = gKyoSCPlayerLauncher ?: objc_getAssociatedObject(strongRoot, kKyoSCLauncherKey);
+        if (!launcher) {
+            Class launcherCls = %c(_TtC10SoundCloud24FullScreenPlayerLauncher);
+            if (launcherCls) {
+                launcher = [[launcherCls alloc] init];
+                if (launcher) {
+                    gKyoSCPlayerLauncher = launcher;
+                    objc_setAssociatedObject(strongRoot, kKyoSCLauncherKey, launcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
         }
+        if (!launcher || ![launcher respondsToSelector:@selector(launchFromSourceViewController:animated:completion:)]) {
+            os_log(OS_LOG_DEFAULT, "KyoSC openNativePlayer: no launcher available");
+            return;
+        }
+        void (^doLaunch)(void) = ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gKyoSCAllowNativePlayer = YES;
+                [(_TtC10SoundCloud24FullScreenPlayerLauncher *)launcher launchFromSourceViewController:strongRoot animated:YES completion:nil];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    gKyoSCAllowNativePlayer = NO;
+                });
+            });
+        };
+        KyoSCGlassPlayerViewController *strongPlayer = weakPlayerVC;
+        if (strongPlayer && strongPlayer.presentingViewController) {
+            [strongPlayer dismissViewControllerAnimated:NO completion:^{
+                weakSelf.activePlayerVC = nil;
+                [weakSelf.dockView setMiniPlayerContentHidden:NO];
+                [weakSelf.dockView setMiniPlayerMorphAlpha:1.0];
+                doLaunch();
+            }];
+        } else {
+            doLaunch();
+        }
+    };
+    playerVC.onRequestNativePlayer = ^{
+        gKyoSCAutoOpenComments = NO;
+        openNativePlayer();
+    };
+    playerVC.onRequestNativeComments = ^{
+        gKyoSCAutoOpenComments = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gKyoSCAutoOpenComments = NO;
+        });
+        openNativePlayer();
     };
     playerVC.onRequestArtistProfile = ^{
         [[KyoSCPlaybackBridge shared] openArtistProfile];
@@ -514,7 +564,16 @@ static KyoSCGlassDockCoordinator *KyoSCGetCoordinator(_TtC10SoundCloud20RootTabB
 %group SCPlayerLauncherGlassHooks
 %hook _TtC10SoundCloud24FullScreenPlayerLauncher
 
+- (instancetype)init {
+    id inst = %orig;
+    if (inst) {
+        gKyoSCPlayerLauncher = inst;
+    }
+    return inst;
+}
+
 - (void)launchFromSourceViewController:(UIViewController *)sourceVC animated:(BOOL)animated completion:(void (^)(void))completion {
+    gKyoSCPlayerLauncher = self;
     if (sourceVC) {
         objc_setAssociatedObject(gKyoSCRootTabBar ?: sourceVC, kKyoSCLauncherKey, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -605,6 +664,30 @@ static KyoSCGlassDockCoordinator *KyoSCGetCoordinator(_TtC10SoundCloud20RootTabB
 %end
 %end
 
+%group SCTrackCommentsAutoOpenHooks
+%hook TrackPlayerViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (!gKyoSCAutoOpenComments) return;
+    gKyoSCAutoOpenComments = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if ([self respondsToSelector:@selector(openComments)]) {
+            [self openComments];
+        } else if ([self respondsToSelector:@selector(openComments:)]) {
+            [self openComments:nil];
+        } else if ([self respondsToSelector:@selector(openCommentsButton)]) {
+            UIControl *btn = self.openCommentsButton;
+            if ([btn isKindOfClass:[UIControl class]]) {
+                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
+            }
+        }
+    });
+}
+
+%end
+%end
+
 void KyoSCInitGlassUI(void) {
     NSUInteger installed = 0;
     if (objc_getClass("_TtC10SoundCloud20RootTabBarController")) { %init(RootTabBarGlassHooks); installed++; }
@@ -615,5 +698,6 @@ void KyoSCInitGlassUI(void) {
     if (objc_getClass("_TtC8Playback15PlaybackService")) { %init(SCPlaybackSyncHooks); installed++; }
     if (objc_getClass("_TtC8Playback17NativeQueuePlayer")) { %init(SCNativePlayerSyncHooks); installed++; }
     if (objc_getClass("TrackPlayerPresenter")) { %init(SCTrackLikeSyncHooks); installed++; }
+    if (objc_getClass("TrackPlayerViewController")) { %init(SCTrackCommentsAutoOpenHooks); installed++; }
     os_log(OS_LOG_DEFAULT, "KyoSC Glass UI initialized (installed=%{public}lu)", (unsigned long)installed);
 }

@@ -193,9 +193,14 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
                           getter:^BOOL { return [KyoSCSettings homeGlassEnabled]; }
                           setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyHomeGlassEnabled]; }],
         [self switchRowWithTitle:@"Library Glass Card"
-                        subtitle:@"Grouped rows in Library"
+                        subtitle:@"Transfer your faves card in Library"
                           getter:^BOOL { return [KyoSCSettings libraryGlassEnabled]; }
                           setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyLibraryGlassEnabled]; }],
+    ];
+
+    KyoSCSettingSection *general = [[KyoSCSettingSection alloc] init];
+    general.header = @"General";
+    general.rows = @[
         [self switchRowWithTitle:@"Hide Ads & Upsells"
                         subtitle:@"Remove Listen Ad-Free, Go+ trials and subscribe prompts"
                           getter:^BOOL { return [KyoSCSettings hideUpsells]; }
@@ -203,12 +208,17 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     ];
 
     KyoSCSettingSection *player = [[KyoSCSettingSection alloc] init];
-    player.header = @"Player & Lyrics";
+    player.header = @"Player";
     player.rows = @[
         [self switchRowWithTitle:@"Explicit Badge"
                         subtitle:@"Show E badge before artist name"
                           getter:^BOOL { return [KyoSCSettings showExplicitBadge]; }
                           setter:^(BOOL on) { [KyoSCSettings setBool:on forKey:KyoSCKeyShowExplicitBadge]; }],
+    ];
+
+    KyoSCSettingSection *lyrics = [[KyoSCSettingSection alloc] init];
+    lyrics.header = @"Lyrics";
+    lyrics.rows = @[
         [self switchRowWithTitle:@"Simulate Word Timing"
                         subtitle:@"Word-by-word sweep for line-synced lyrics"
                           getter:^BOOL { return KyoSCLyricsSimulateWordsEnabled(); }
@@ -233,10 +243,9 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     KyoSCSettingSection *providers = [[KyoSCSettingSection alloc] init];
     providers.header = @"Lyrics Services";
     providers.rows = providerRows;
-
     providers.footer = @"KyoSC";
 
-    self.sections = @[appearance, player, providers];
+    self.sections = @[appearance, general, player, lyrics, providers];
 }
 
 #pragma mark - UITableViewDataSource

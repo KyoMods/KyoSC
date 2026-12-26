@@ -1556,13 +1556,6 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
         if (!self) { completion(@[]); return; }
         NSMutableArray<UIMenuElement *> *top = [NSMutableArray array];
 
-        [top addObject:[UIAction actionWithTitle:@"KyoSC Settings"
-                                           image:[UIImage systemImageNamed:@"slider.horizontal.3"]
-                                      identifier:nil
-                                         handler:^(UIAction *action) {
-            [KyoSCSettings presentFromViewController:self];
-        }]];
-
         [top addObject:[UIAction actionWithTitle:@"Comments"
                                            image:[UIImage systemImageNamed:@"bubble.left"]
                                       identifier:nil
@@ -1582,59 +1575,19 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
             }];
         }]];
 
-        NSMutableArray<UIMenuElement *> *lyricsActions = [NSMutableArray array];
-        [lyricsActions addObject:[UIAction actionWithTitle:@"Reload Lyrics"
-                                                     image:[UIImage systemImageNamed:@"arrow.clockwise"]
-                                                identifier:nil
-                                                   handler:^(UIAction *action) {
+        [top addObject:[UIAction actionWithTitle:@"Reload Lyrics"
+                                           image:[UIImage systemImageNamed:@"arrow.clockwise"]
+                                      identifier:nil
+                                         handler:^(UIAction *action) {
             KyoSCLyricsReloadCurrent();
         }]];
 
-        BOOL creditOn = KyoSCLyricsCreditEnabled();
-        UIAction *creditAct = [UIAction actionWithTitle:@"Show Source Credit"
-                                                  image:[UIImage systemImageNamed:@"tag"]
-                                             identifier:nil
-                                                handler:^(UIAction *action) {
-            KyoSCSetLyricsCreditEnabled(!creditOn);
-        }];
-        creditAct.state = creditOn ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [lyricsActions addObject:creditAct];
-
-        BOOL simOn = KyoSCLyricsSimulateWordsEnabled();
-        UIAction *simAct = [UIAction actionWithTitle:@"Simulate Word Timing"
-                                               image:[UIImage systemImageNamed:@"waveform"]
-                                          identifier:nil
-                                             handler:^(UIAction *action) {
-            KyoSCSetLyricsSimulateWordsEnabled(!simOn);
-        }];
-        simAct.subtitle = @"Estimated word sweep for line-timed lyrics";
-        simAct.state = simOn ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [lyricsActions addObject:simAct];
-
-        NSMutableArray<UIMenuElement *> *providerItems = [NSMutableArray array];
-        for (KyoSCLyricsProvider *p in KyoSCLyricsAllProviders()) {
-            BOOL enabled = KyoSCLyricsProviderEnabled(p.key);
-            UIAction *pa = [UIAction actionWithTitle:p.name image:nil identifier:nil handler:^(UIAction *action) {
-                KyoSCLyricsSetProviderEnabled(p.key, !enabled);
-                KyoSCLyricsReloadCurrent();
-            }];
-            pa.subtitle = p.detail;
-            pa.state = enabled ? UIMenuElementStateOn : UIMenuElementStateOff;
-            [providerItems addObject:pa];
-        }
-        UIMenu *providersMenu = [UIMenu menuWithTitle:@"Lyrics Services"
-                                                image:[UIImage systemImageNamed:@"list.bullet"]
-                                           identifier:nil
-                                              options:UIMenuOptionsDisplayInline
-                                             children:providerItems];
-        [lyricsActions addObject:providersMenu];
-
-        UIMenu *lyricsMenu = [UIMenu menuWithTitle:@"Lyrics"
-                                             image:[UIImage systemImageNamed:@"quote.bubble"]
-                                        identifier:nil
-                                           options:0
-                                          children:lyricsActions];
-        [top addObject:lyricsMenu];
+        [top addObject:[UIAction actionWithTitle:@"KyoSC Settings"
+                                           image:[UIImage systemImageNamed:@"slider.horizontal.3"]
+                                      identifier:nil
+                                         handler:^(UIAction *action) {
+            [KyoSCSettings presentFromViewController:self];
+        }]];
 
         completion(top);
     }];
