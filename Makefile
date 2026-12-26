@@ -5,8 +5,43 @@ _THEOS_RELATIVE_DATA_DIR := .build/theos
 include $(THEOS)/makefiles/common.mk
 
 LIBRARY_NAME := KyoSC
-KyoSC_FILES := Tweak.x KyoSCHooks.x KyoSCGlass.m KyoSCGlassTabBar.m KyoSCGlassPlayerViewController.m KyoSCGlassUI.x KyoSCChromaTheme.x KyoSCLyricsTiming.m KyoSCLyricsSources.m KyoSCKaraokeView.m KyoSCSettings.m
-KyoSC_CFLAGS := -fobjc-arc
+
+KyoSC_FILES := \
+	Sources/Tweak.x \
+	Sources/Core/KyoSCGlassPrimitives.m \
+	Sources/Core/KyoSCFlowLayer.m \
+	Sources/Core/KyoSCArtworkLoader.m \
+	Sources/Core/KyoSCPlaybackBridge.m \
+	Sources/Hooks/KyoSCSideloadHooks.x \
+	Sources/Hooks/KyoSCAdBlockHooks.x \
+	Sources/Hooks/KyoSCUpsellHooks.x \
+	Sources/Theme/KyoSCChromaAmoled.x \
+	Sources/Theme/KyoSCChromaGlassOverlays.x \
+	Sources/UI/KyoSCGlassUI.x \
+	Sources/UI/TabBar/KyoSCGlassTabBar.m \
+	Sources/UI/Player/KyoSCPlayerControls.m \
+	Sources/UI/Player/KyoSCGlassPlayerViewController.m \
+	Sources/UI/Settings/KyoSCSettings.m \
+	Sources/Lyrics/KyoSCLyricsTiming.m \
+	Sources/Lyrics/KyoSCTTMLParser.m \
+	Sources/Lyrics/KyoSCLyricsProviders.m \
+	Sources/Lyrics/KyoSCLyricsManager.m \
+	Sources/Lyrics/Karaoke/KyoSCKaraokeElements.m \
+	Sources/Lyrics/Karaoke/KyoSCKaraokeView.m
+
+KyoSC_CFLAGS := \
+	-fobjc-arc \
+	-ISources \
+	-ISources/Core \
+	-ISources/Hooks \
+	-ISources/Theme \
+	-ISources/UI \
+	-ISources/UI/TabBar \
+	-ISources/UI/Player \
+	-ISources/UI/Settings \
+	-ISources/Lyrics \
+	-ISources/Lyrics/Karaoke
+
 KyoSC_FRAMEWORKS := UIKit Foundation QuartzCore CoreData AVKit CoreText AVFoundation MediaPlayer
 KyoSC_INSTALL := 0
 KyoSC_INSTALL_PATH := @executable_path/Frameworks
