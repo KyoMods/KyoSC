@@ -25,24 +25,81 @@ cp "$out/KyoSC.dylib" "$lib"
 # and save SoundCloud's original icon under SoundCloudOriginal* so it stays selectable in Settings.
 icon_files=()
 if [[ -d "$root/Assets/AppIcons/PNG" ]]; then
-    # Preserve original SoundCloud primary icon as an alternate icon (before replacing AppIcon* fallback PNGs)
+    # Preserve original SoundCloud primary icon as an alternate icon (decodes Apple CgBI PNGs)
     python3 - "$app" <<'PY'
-import pathlib, sys
-try:
-    from PIL import Image
-    app_dir = pathlib.Path(sys.argv[1])
-    src60 = app_dir / "AppIcon60x60@2x.png"
-    src76 = app_dir / "AppIcon76x76@2x~ipad.png"
-    base = Image.open(src76 if src76.is_file() else src60).convert("RGB")
-    for suffix, px in (
-        ("60x60@2x.png", 120),
-        ("60x60@3x.png", 180),
-        ("76x76@2x~ipad.png", 152),
-        ("83.5x83.5@2x~ipad.png", 167),
-    ):
-        base.resize((px, px), Image.Resampling.LANCZOS).save(app_dir / f"SoundCloudOriginal{suffix}", format="PNG", optimize=True)
-except Exception as e:
-    print(f"Warning: could not generate SoundCloudOriginal icons: {e}", file=sys.stderr)
+import io, pathlib, struct, sys, zlib
+from PIL import Image
+
+def decode_png(data: bytes) -> Image.Image:
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('Not a PNG file')
+    pos = 8
+    is_cgbi = False
+    idat = bytearray()
+    width = height = color_type = 0
+    while pos < len(data):
+        length = struct.unpack_from('>I', data, pos)[0]
+        ctype = data[pos + 4:pos + 8]
+        cdata = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if ctype == b'CgBI':
+            is_cgbi = True
+        elif ctype == b'IHDR':
+            width, height, _, color_type = struct.unpack_from('>IIBB', cdata)
+        elif ctype == b'IDAT':
+            idat.extend(cdata)
+        elif ctype == b'IEND':
+            break
+    if not is_cgbi:
+        return Image.open(io.BytesIO(data)).convert('RGBA')
+    raw = zlib.decompress(bytes(idat), -15)
+    bpp = 4 if color_type == 6 else 3
+    stride = width * bpp
+    out = bytearray()
+    p = 0
+    prev = bytearray(stride)
+    for _ in range(height):
+        flt = raw[p]; p += 1
+        row = bytearray(raw[p:p + stride]); p += stride
+        if flt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif flt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif flt == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif flt == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                pr = a + b - c
+                pa, pb, pc = abs(pr - a), abs(pr - b), abs(pr - c)
+                k = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + k) & 0xFF
+        prev = row
+        swapped = bytearray(row)
+        for i in range(0, stride, bpp):
+            swapped[i], swapped[i + 2] = row[i + 2], row[i]
+        out.extend(swapped)
+    return Image.frombytes('RGBA' if color_type == 6 else 'RGB', (width, height), bytes(out)).convert('RGBA')
+
+app_dir = pathlib.Path(sys.argv[1])
+src76 = app_dir / 'AppIcon76x76@2x~ipad.png'
+src60 = app_dir / 'AppIcon60x60@2x.png'
+rgba = decode_png((src76 if src76.is_file() else src60).read_bytes())
+base = Image.new('RGB', rgba.size, (0, 0, 0))
+base.paste(rgba, mask=rgba.getchannel('A'))
+for suffix, px in (
+    ('60x60@2x.png', 120),
+    ('60x60@3x.png', 180),
+    ('76x76@2x~ipad.png', 152),
+    ('83.5x83.5@2x~ipad.png', 167),
+):
+    base.resize((px, px), Image.Resampling.LANCZOS).save(app_dir / f'SoundCloudOriginal{suffix}', format='PNG', optimize=True)
 PY
     for orig in "$app"/SoundCloudOriginal*.png; do
         [[ -f "$orig" ]] && icon_files+=("$orig")
