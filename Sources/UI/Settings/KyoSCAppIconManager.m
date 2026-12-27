@@ -36,11 +36,11 @@ NSNotificationName const KyoSCAppIconDidChangeNotification = @"kyosc.appIcon.did
     static KyoSCAppIconOption *opt = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        opt = [[KyoSCAppIconOption alloc] initWithIconName:nil
+        opt = [[KyoSCAppIconOption alloc] initWithIconName:@"SoundCloudOriginal"
                                                displayName:@"SoundCloud"
                                                   subtitle:@"Original app icon"
-                                           bundleImageName:@"AppIcon60x60"
-                                                 isDefault:YES];
+                                           bundleImageName:@"SoundCloudOriginal60x60"
+                                                 isDefault:NO];
     });
     return opt;
 }
@@ -50,50 +50,50 @@ NSNotificationName const KyoSCAppIconDidChangeNotification = @"kyosc.appIcon.did
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         opts = @[
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Classic"
+            [[KyoSCAppIconOption alloc] initWithIconName:nil
                                              displayName:@"Classic"
                                                 subtitle:@"Signature KyoCloud dark"
-                                         bundleImageName:@"KyoCloud-Classic"
-                                               isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-OLED"
+                                         bundleImageName:@"KyoCloudPrimary60x60"
+                                               isDefault:YES],
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudOLED"
                                              displayName:@"OLED"
                                                 subtitle:@"Pure black monochrome"
-                                         bundleImageName:@"KyoCloud-OLED"
+                                         bundleImageName:@"KyoCloudOLED60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Sunset"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudSunset"
                                              displayName:@"Sunset"
                                                 subtitle:@"Warm dusk gradient"
-                                         bundleImageName:@"KyoCloud-Sunset"
+                                         bundleImageName:@"KyoCloudSunset60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Frost"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudFrost"
                                              displayName:@"Frost"
                                                 subtitle:@"Crisp winter snowflakes"
-                                         bundleImageName:@"KyoCloud-Frost"
+                                         bundleImageName:@"KyoCloudFrost60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Spring"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudSpring"
                                              displayName:@"Spring"
                                                 subtitle:@"Soft sakura blossoms"
-                                         bundleImageName:@"KyoCloud-Spring"
+                                         bundleImageName:@"KyoCloudSpring60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Summer"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudSummer"
                                              displayName:@"Summer"
                                                 subtitle:@"Teal waves and sun"
-                                         bundleImageName:@"KyoCloud-Summer"
+                                         bundleImageName:@"KyoCloudSummer60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Autumn"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudAutumn"
                                              displayName:@"Autumn"
                                                 subtitle:@"Amber falling leaves"
-                                         bundleImageName:@"KyoCloud-Autumn"
+                                         bundleImageName:@"KyoCloudAutumn60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Halloween"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudHalloween"
                                              displayName:@"Halloween"
                                                 subtitle:@"Spooky night edition"
-                                         bundleImageName:@"KyoCloud-Halloween"
+                                         bundleImageName:@"KyoCloudHalloween60x60"
                                                isDefault:NO],
-            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloud-Christmas"
+            [[KyoSCAppIconOption alloc] initWithIconName:@"KyoCloudChristmas"
                                              displayName:@"Christmas"
                                                 subtitle:@"Holiday snow edition"
-                                         bundleImageName:@"KyoCloud-Christmas"
+                                         bundleImageName:@"KyoCloudChristmas60x60"
                                                isDefault:NO],
         ];
     });
@@ -101,8 +101,8 @@ NSNotificationName const KyoSCAppIconDidChangeNotification = @"kyosc.appIcon.did
 }
 
 + (NSArray<KyoSCAppIconOption *> *)allOptions {
-    NSMutableArray<KyoSCAppIconOption *> *all = [NSMutableArray arrayWithObject:[self defaultOption]];
-    [all addObjectsFromArray:[self kyocloudOptions]];
+    NSMutableArray<KyoSCAppIconOption *> *all = [NSMutableArray arrayWithArray:[self kyocloudOptions]];
+    [all addObject:[self defaultOption]];
     return all;
 }
 
@@ -117,14 +117,14 @@ NSNotificationName const KyoSCAppIconDidChangeNotification = @"kyosc.appIcon.did
 + (KyoSCAppIconOption *)currentOption {
     NSString *active = [self currentIconName];
     if (!active.length) {
-        return [self defaultOption];
+        return [self kyocloudOptions].firstObject; // Classic primary icon
     }
-    for (KyoSCAppIconOption *opt in [self kyocloudOptions]) {
-        if ([opt.iconName isEqualToString:active]) {
+    for (KyoSCAppIconOption *opt in [self allOptions]) {
+        if (opt.iconName && [opt.iconName isEqualToString:active]) {
             return opt;
         }
     }
-    return [self defaultOption];
+    return [self kyocloudOptions].firstObject;
 }
 
 + (nullable UIImage *)previewImageForOption:(KyoSCAppIconOption *)option {

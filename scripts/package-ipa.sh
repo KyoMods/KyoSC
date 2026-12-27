@@ -17,28 +17,58 @@ app=Payload/SoundCloud.app
 main=$app/SoundCloud
 lib=$app/Frameworks/KyoSC.dylib
 
-unzip -q "$sourceIPA" "$main" "$app/Info.plist"
+unzip -q "$sourceIPA" "$main" "$app/Info.plist" "$app/AppIcon60x60@2x.png" "$app/AppIcon76x76@2x~ipad.png"
 mkdir -p "$app/Frameworks"
 cp "$out/KyoSC.dylib" "$lib"
 
-# Copy rendered KyoCloud alternate app icon PNGs into Payload/SoundCloud.app/.
+# Copy rendered KyoCloud app icon PNGs (KyoSign format: 60x60@2x, 60x60@3x, 76x76@2x~ipad, 83.5x83.5@2x~ipad)
+# and save SoundCloud's original icon under SoundCloudOriginal* so it stays selectable in Settings.
 icon_files=()
 if [[ -d "$root/Assets/AppIcons/PNG" ]]; then
-    for icon in "$root/Assets/AppIcons/PNG"/KyoCloud-*.png; do
+    # Preserve original SoundCloud primary icon as an alternate icon (before replacing AppIcon* fallback PNGs)
+    python3 - "$app" <<'PY'
+import pathlib, sys
+try:
+    from PIL import Image
+    app_dir = pathlib.Path(sys.argv[1])
+    src60 = app_dir / "AppIcon60x60@2x.png"
+    src76 = app_dir / "AppIcon76x76@2x~ipad.png"
+    base = Image.open(src76 if src76.is_file() else src60).convert("RGB")
+    for suffix, px in (
+        ("60x60@2x.png", 120),
+        ("60x60@3x.png", 180),
+        ("76x76@2x~ipad.png", 152),
+        ("83.5x83.5@2x~ipad.png", 167),
+    ):
+        base.resize((px, px), Image.Resampling.LANCZOS).save(app_dir / f"SoundCloudOriginal{suffix}", format="PNG", optimize=True)
+except Exception as e:
+    print(f"Warning: could not generate SoundCloudOriginal icons: {e}", file=sys.stderr)
+PY
+    for orig in "$app"/SoundCloudOriginal*.png; do
+        [[ -f "$orig" ]] && icon_files+=("$orig")
+    done
+
+    for icon in "$root/Assets/AppIcons/PNG"/KyoCloud*.png; do
         [[ -f "$icon" ]] || continue
         base=$(basename "$icon")
         cp "$icon" "$app/$base"
         icon_files+=("$app/$base")
     done
+
+    # Also overwrite legacy AppIcon* fallback PNGs with Classic primary icon.
+    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary60x60@2x.png" "$app/AppIcon60x60@2x.png"
+    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary60x60@3x.png" "$app/AppIcon60x60@3x.png"
+    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary76x76@2x~ipad.png" "$app/AppIcon76x76@2x~ipad.png"
+    icon_files+=("$app/AppIcon60x60@2x.png" "$app/AppIcon60x60@3x.png" "$app/AppIcon76x76@2x~ipad.png")
 fi
 
 ldid -r "$main"
 ldid -r "$lib"
 
-version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" <<'PY'
+version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" "$app" <<'PY'
 import sys, struct, plistlib, pathlib
 
-exe, info, icons_dir = map(pathlib.Path, sys.argv[1:4])
+exe, info, icons_dir, app_dir = map(pathlib.Path, sys.argv[1:5])
 p = plistlib.loads(info.read_bytes())
 bundle_id = p.get('CFBundleIdentifier')
 executable = p.get('CFBundleExecutable')
@@ -86,24 +116,44 @@ if p.get('UIDesignRequiresCompatibility') is not False:
     p['UIDesignRequiresCompatibility'] = False
     plist_dirty = True
 
-# Register KyoCloud alternate app icons in CFBundleIcons and CFBundleIcons~ipad,
-# preserving SoundCloud's original alternate icons.
+# Configure KyoCloud Classic as CFBundlePrimaryIcon (NO CFBundleIconName so iOS ignores
+# SoundCloud's Assets.car!) and register all 8 alternate KyoCloud icons + SoundCloudOriginal
+# using the exact 60x60 / 76x76 / 83.5x83.5 schema verified working in KyoSign.
 if icons_dir.is_dir():
-    icon_names = sorted({
-        f.name.split('@')[0]
-        for f in icons_dir.glob('KyoCloud-*.png')
-        if '@' in f.name
+    alt_prefixes = sorted({
+        f.name.split('60x60')[0]
+        for f in icons_dir.glob('KyoCloud*60x60@2x.png')
+        if not f.name.startswith('KyoCloudPrimary')
     })
-    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
-        icons_dict = dict(p.get(key) or {})
-        alt_dict = dict(icons_dict.get('CFBundleAlternateIcons') or {})
-        for name in icon_names:
-            alt_dict[name] = {
-                'CFBundleIconFiles': [name],
+    if (app_dir / 'SoundCloudOriginal60x60@2x.png').is_file():
+        alt_prefixes.append('SoundCloudOriginal')
+
+    p['CFBundleIcons'] = {
+        'CFBundlePrimaryIcon': {
+            'CFBundleIconFiles': ['KyoCloudPrimary60x60'],
+            'UIPrerenderedIcon': False,
+        },
+        'CFBundleAlternateIcons': {
+            name: {
+                'CFBundleIconFiles': [f'{name}60x60'],
                 'UIPrerenderedIcon': False,
             }
-        icons_dict['CFBundleAlternateIcons'] = alt_dict
-        p[key] = icons_dict
+            for name in alt_prefixes
+        },
+    }
+    p['CFBundleIcons~ipad'] = {
+        'CFBundlePrimaryIcon': {
+            'CFBundleIconFiles': ['KyoCloudPrimary60x60', 'KyoCloudPrimary76x76', 'KyoCloudPrimary83.5x83.5'],
+            'UIPrerenderedIcon': False,
+        },
+        'CFBundleAlternateIcons': {
+            name: {
+                'CFBundleIconFiles': [f'{name}60x60', f'{name}76x76', f'{name}83.5x83.5'],
+                'UIPrerenderedIcon': False,
+            }
+            for name in alt_prefixes
+        },
+    }
     plist_dirty = True
 
 if plist_dirty:

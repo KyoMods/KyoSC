@@ -401,7 +401,7 @@ static const CGFloat kKyoSCIconCornerRatio = 0.2237;
     KyoSCAppIconSectionHeader *header = [collectionView dequeueReusableSupplementaryViewOfKind:kind
                                                                            withReuseIdentifier:@"header"
                                                                                   forIndexPath:indexPath];
-    header.titleLabel.text = indexPath.section == 0 ? @"KYOCLOUD" : @"DEFAULT";
+    header.titleLabel.text = indexPath.section == 0 ? @"KYOCLOUD" : @"ORIGINAL";
     return header;
 }
 
