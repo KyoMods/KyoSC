@@ -21,6 +21,8 @@ KyoSC_FILES := \
 	Sources/UI/TabBar/KyoSCGlassTabBar.m \
 	Sources/UI/Player/KyoSCPlayerControls.m \
 	Sources/UI/Player/KyoSCGlassPlayerViewController.m \
+	Sources/UI/Settings/KyoSCAppIconManager.m \
+	Sources/UI/Settings/KyoSCAppIconPickerViewController.m \
 	Sources/UI/Settings/KyoSCSettings.m \
 	Sources/Lyrics/KyoSCLyricsTiming.m \
 	Sources/Lyrics/KyoSCTTMLParser.m \

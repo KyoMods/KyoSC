@@ -21,13 +21,24 @@ unzip -q "$sourceIPA" "$main" "$app/Info.plist"
 mkdir -p "$app/Frameworks"
 cp "$out/KyoSC.dylib" "$lib"
 
+# Copy rendered KyoCloud alternate app icon PNGs into Payload/SoundCloud.app/.
+icon_files=()
+if [[ -d "$root/Assets/AppIcons/PNG" ]]; then
+    for icon in "$root/Assets/AppIcons/PNG"/KyoCloud-*.png; do
+        [[ -f "$icon" ]] || continue
+        base=$(basename "$icon")
+        cp "$icon" "$app/$base"
+        icon_files+=("$app/$base")
+    done
+fi
+
 ldid -r "$main"
 ldid -r "$lib"
 
-version=$(python3 - "$main" "$app/Info.plist" <<'PY'
+version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" <<'PY'
 import sys, struct, plistlib, pathlib
 
-exe, info = map(pathlib.Path, sys.argv[1:])
+exe, info, icons_dir = map(pathlib.Path, sys.argv[1:4])
 p = plistlib.loads(info.read_bytes())
 bundle_id = p.get('CFBundleIdentifier')
 executable = p.get('CFBundleExecutable')
@@ -67,10 +78,35 @@ struct.pack_into('<6I', b, end, 0xc, length, 24, 2, 0, 0)
 b[end + 24:end + 24 + len(path)] = path
 exe.write_bytes(b)
 
+plist_dirty = False
+
 # Disable legacy UI compatibility mode so iOS 26/27 renders real Liquid Glass
 # (Liquid Glass plist).
 if p.get('UIDesignRequiresCompatibility') is not False:
     p['UIDesignRequiresCompatibility'] = False
+    plist_dirty = True
+
+# Register KyoCloud alternate app icons in CFBundleIcons and CFBundleIcons~ipad,
+# preserving SoundCloud's original alternate icons.
+if icons_dir.is_dir():
+    icon_names = sorted({
+        f.name.split('@')[0]
+        for f in icons_dir.glob('KyoCloud-*.png')
+        if '@' in f.name
+    })
+    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        icons_dict = dict(p.get(key) or {})
+        alt_dict = dict(icons_dict.get('CFBundleAlternateIcons') or {})
+        for name in icon_names:
+            alt_dict[name] = {
+                'CFBundleIconFiles': [name],
+                'UIPrerenderedIcon': False,
+            }
+        icons_dict['CFBundleAlternateIcons'] = alt_dict
+        p[key] = icons_dict
+    plist_dirty = True
+
+if plist_dirty:
     info.write_bytes(plistlib.dumps(p, fmt=plistlib.FMT_BINARY))
 
 print(version)
@@ -78,7 +114,7 @@ PY
 )
 
 zip -q "$sourceIPA" --out unsigned.ipa -d "$app/_CodeSignature/*"
-zip -q unsigned.ipa "$main" "$lib" "$app/Info.plist"
+zip -q unsigned.ipa "$main" "$lib" "$app/Info.plist" "${icon_files[@]}"
 unzip -tq unsigned.ipa
 unzip -p unsigned.ipa "$main" | cmp - "$main"
 unzip -p unsigned.ipa "$lib" | cmp - "$lib"

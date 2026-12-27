@@ -1,4 +1,6 @@
 #import "KyoSCSettings.h"
+#import "KyoSCAppIconManager.h"
+#import "KyoSCAppIconPickerViewController.h"
 #import "KyoSCGlass.h"
 #import "KyoSCLyrics.h"
 
@@ -73,6 +75,7 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
 @property (nonatomic, copy, nullable) BOOL (^getter)(void);
 @property (nonatomic, copy, nullable) void (^setter)(BOOL on);
 @property (nonatomic, copy, nullable) NSString * (^valueText)(void);
+@property (nonatomic, copy, nullable) UIImage * (^previewImage)(void);
 @property (nonatomic, copy, nullable) void (^onTap)(void);
 @end
 
@@ -161,6 +164,18 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     [_tableView registerClass:[KyoSCSwitchCell class] forCellReuseIdentifier:@"switch"];
     [self.view addSubview:_tableView];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleAppIconDidChange)
+                                                 name:KyoSCAppIconDidChangeNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)handleAppIconDidChange {
+    [self.tableView reloadData];
 }
 
 - (void)handleClose {
@@ -180,10 +195,26 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
 }
 
 - (void)buildSections {
+    __weak typeof(self) weakSelf = self;
+    KyoSCSettingRow *appIconRow = [[KyoSCSettingRow alloc] init];
+    appIconRow.title = @"App Icon";
+    appIconRow.isDisclosure = YES;
+    appIconRow.valueText = ^NSString * {
+        return [KyoSCAppIconManager currentOption].displayName;
+    };
+    appIconRow.previewImage = ^UIImage * {
+        return [KyoSCAppIconManager previewImageForOption:[KyoSCAppIconManager currentOption]];
+    };
+    appIconRow.onTap = ^{
+        KyoSCAppIconPickerViewController *picker = [[KyoSCAppIconPickerViewController alloc] init];
+        [weakSelf.navigationController pushViewController:picker animated:YES];
+    };
+
     KyoSCSettingSection *appearance = [[KyoSCSettingSection alloc] init];
     appearance.header = @"Appearance";
     appearance.footer = @"Some layout changes apply after reopening a screen.";
     appearance.rows = @[
+        appIconRow,
         [self switchRowWithTitle:@"Native Liquid Glass"
                         subtitle:@"Use UIGlassEffect on bars and controls"
                           getter:^BOOL { return [KyoSCSettings glassEnabled]; }
@@ -282,6 +313,15 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
         cfg.secondaryText = row.valueText ? row.valueText() : nil;
         cfg.secondaryTextProperties.color = [UIColor secondaryLabelColor];
         cfg.secondaryTextProperties.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        if (row.previewImage) {
+            UIImage *img = row.previewImage();
+            if (img) {
+                cfg.image = img;
+                cfg.imageProperties.maximumSize = CGSizeMake(28.0, 28.0);
+                cfg.imageProperties.reservedLayoutSize = CGSizeMake(28.0, 28.0);
+                cfg.imageProperties.cornerRadius = 6.5;
+            }
+        }
         cell.contentConfiguration = cfg;
         return cell;
     }
