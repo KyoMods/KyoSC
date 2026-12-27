@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/AppIcons/PNG/KyoCloud-Classic@3x.png" width="112" height="112" alt="KyoSC icon" />
+  <img src="docs/kyosc-icon.png" width="112" alt="KyoSC icon" />
 </p>
 
 <h1 align="center">KyoSC</h1>
@@ -55,9 +55,9 @@ Dark `UITableViewStyleInsetGrouped` settings sheet (`KyoSC Settings`) organized 
 
 | | | |
 | :---: | :---: | :---: |
-| <img src="Assets/AppIcons/PNG/KyoCloud-Classic@3x.png" width="72" alt="Classic" /><br/>**Classic** | <img src="Assets/AppIcons/PNG/KyoCloud-OLED@3x.png" width="72" alt="OLED" /><br/>**OLED** | <img src="Assets/AppIcons/PNG/KyoCloud-Sunset@3x.png" width="72" alt="Sunset" /><br/>**Sunset** |
-| <img src="Assets/AppIcons/PNG/KyoCloud-Frost@3x.png" width="72" alt="Frost" /><br/>**Frost** | <img src="Assets/AppIcons/PNG/KyoCloud-Spring@3x.png" width="72" alt="Spring" /><br/>**Spring** | <img src="Assets/AppIcons/PNG/KyoCloud-Summer@3x.png" width="72" alt="Summer" /><br/>**Summer** |
-| <img src="Assets/AppIcons/PNG/KyoCloud-Autumn@3x.png" width="72" alt="Autumn" /><br/>**Autumn** | <img src="Assets/AppIcons/PNG/KyoCloud-Halloween@3x.png" width="72" alt="Halloween" /><br/>**Halloween** | <img src="Assets/AppIcons/PNG/KyoCloud-Christmas@3x.png" width="72" alt="Christmas" /><br/>**Christmas** |
+| <img src="docs/icons/Classic.png" width="72" alt="Classic" /><br/>**Classic** | <img src="docs/icons/OLED.png" width="72" alt="OLED" /><br/>**OLED** | <img src="docs/icons/Sunset.png" width="72" alt="Sunset" /><br/>**Sunset** |
+| <img src="docs/icons/Frost.png" width="72" alt="Frost" /><br/>**Frost** | <img src="docs/icons/Spring.png" width="72" alt="Spring" /><br/>**Spring** | <img src="docs/icons/Summer.png" width="72" alt="Summer" /><br/>**Summer** |
+| <img src="docs/icons/Autumn.png" width="72" alt="Autumn" /><br/>**Autumn** | <img src="docs/icons/Halloween.png" width="72" alt="Halloween" /><br/>**Halloween** | <img src="docs/icons/Christmas.png" width="72" alt="Christmas" /><br/>**Christmas** |
 
 Original vector sources are stored in [`Assets/AppIcons/SVG/`](Assets/AppIcons/SVG/).
 
