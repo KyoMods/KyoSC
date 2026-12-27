@@ -188,12 +188,12 @@ if icons_dir.is_dir():
     p['CFBundleIcons'] = {
         'CFBundlePrimaryIcon': {
             'CFBundleIconFiles': ['KyoCloudPrimary60x60'],
-            'UIPrerenderedIcon': False,
+            'UIPrerenderedIcon': True,
         },
         'CFBundleAlternateIcons': {
             name: {
                 'CFBundleIconFiles': [f'{name}60x60'],
-                'UIPrerenderedIcon': False,
+                'UIPrerenderedIcon': True,
             }
             for name in alt_prefixes
         },
@@ -201,12 +201,12 @@ if icons_dir.is_dir():
     p['CFBundleIcons~ipad'] = {
         'CFBundlePrimaryIcon': {
             'CFBundleIconFiles': ['KyoCloudPrimary60x60', 'KyoCloudPrimary76x76', 'KyoCloudPrimary83.5x83.5'],
-            'UIPrerenderedIcon': False,
+            'UIPrerenderedIcon': True,
         },
         'CFBundleAlternateIcons': {
             name: {
                 'CFBundleIconFiles': [f'{name}60x60', f'{name}76x76', f'{name}83.5x83.5'],
-                'UIPrerenderedIcon': False,
+                'UIPrerenderedIcon': True,
             }
             for name in alt_prefixes
         },
