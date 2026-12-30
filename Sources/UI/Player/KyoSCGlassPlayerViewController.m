@@ -4,6 +4,7 @@
 #import "KyoSCLyrics.h"
 #import "KyoSCKaraokeView.h"
 #import "KyoSCSettings.h"
+#import "KyoSCDownloader.h"
 #import <AVKit/AVKit.h>
 #import <math.h>
 
@@ -87,6 +88,11 @@ static const NSTimeInterval kLyricsOut = 0.16;
 @property (nonatomic, strong) UIControl *likeButton;
 @property (nonatomic, strong) UIVisualEffectView *likeGlassView;
 @property (nonatomic, strong) UIImageView *likeGlyphView;
+@property (nonatomic, strong) UIControl *downloadButton;
+@property (nonatomic, strong) UIVisualEffectView *downloadGlassView;
+@property (nonatomic, strong) UIImageView *downloadGlyphView;
+@property (nonatomic, strong) CAShapeLayer *downloadProgressLayer;
+@property (nonatomic, strong) UILabel *toastLabel;
 @property (nonatomic, strong) KyoSCGlassScrubber *scrubber;
 @property (nonatomic, strong) UILabel *elapsedLabel;
 @property (nonatomic, strong) UILabel *remainingLabel;
@@ -187,15 +193,21 @@ static const NSTimeInterval kLyricsOut = 0.16;
         [self applyFlowPalette:palette animated:NO];
     }
 
+    [self setupDownloadInitialState];
     [self refreshNowPlaying:NO];
 
     [self ensureItemChangedObserver];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleDownloadStateChanged:) name:KyoSCDownloadDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleLyricsUpdated:) name:KyoSCLyricsDidUpdateNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackStateChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIApplicationDidBecomeActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIApplicationWillResignActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateFlowMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+}
+
+- (void)setupDownloadInitialState {
+    [self updateDownloadButtonState];
 }
 
 - (void)setupHeader {
@@ -318,6 +330,52 @@ static const NSTimeInterval kLyricsOut = 0.16;
     [_likeButton addTarget:self action:@selector(handleLikeCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [_likeButton addTarget:self action:@selector(handleLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
     [_contentView addSubview:_likeButton];
+
+    // Download MP3 button stacked under the like button (same glass circle style).
+    _downloadButton = [[UIControl alloc] initWithFrame:CGRectMake(0.0, 0.0, 36.0, 36.0)];
+    _downloadButton.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _downloadButton.accessibilityLabel = @"Download MP3";
+    _downloadGlassView = KyoSCMakeGlassView(18.0, YES, YES, [UIColor colorWithWhite:1.0 alpha:0.08]);
+    _downloadGlassView.userInteractionEnabled = NO;
+    _downloadGlassView.accessibilityElementsHidden = YES;
+    _downloadGlassView.autoresizingMask = UIViewAutoresizingNone;
+    _downloadGlassView.frame = CGRectMake(0.0, 0.0, 36.0, 36.0);
+    [_downloadButton insertSubview:_downloadGlassView atIndex:0];
+
+    UIImageSymbolConfiguration *dlCfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightMedium];
+    _downloadGlyphView = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:@"arrow.down.circle" withConfiguration:dlCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+    _downloadGlyphView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    _downloadGlyphView.contentMode = UIViewContentModeCenter;
+    _downloadGlyphView.userInteractionEnabled = NO;
+    _downloadGlyphView.frame = CGRectMake(0.0, 0.0, 36.0, 36.0);
+    _downloadGlyphView.layer.zPosition = 2.0;
+    [_downloadButton addSubview:_downloadGlyphView];
+
+    _downloadProgressLayer = [CAShapeLayer layer];
+    _downloadProgressLayer.fillColor = [UIColor clearColor].CGColor;
+    _downloadProgressLayer.strokeColor = KyoSCAccentColor().CGColor;
+    _downloadProgressLayer.lineWidth = 2.0;
+    _downloadProgressLayer.lineCap = kCALineCapRound;
+    _downloadProgressLayer.strokeEnd = 0.0;
+    _downloadProgressLayer.hidden = YES;
+    [_downloadButton.layer addSublayer:_downloadProgressLayer];
+
+    [_downloadButton addTarget:self action:@selector(handleDownloadDown:) forControlEvents:UIControlEventTouchDown];
+    [_downloadButton addTarget:self action:@selector(handleDownloadCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [_downloadButton addTarget:self action:@selector(handleDownloadTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [_contentView addSubview:_downloadButton];
+
+    _toastLabel = [[UILabel alloc] init];
+    _toastLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _toastLabel.textColor = [UIColor whiteColor];
+    _toastLabel.textAlignment = NSTextAlignmentCenter;
+    _toastLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+    _toastLabel.layer.cornerRadius = 12.0;
+    _toastLabel.clipsToBounds = YES;
+    _toastLabel.alpha = 0.0;
+    _toastLabel.userInteractionEnabled = NO;
+    _toastLabel.numberOfLines = 1;
+    [_contentView addSubview:_toastLabel];
 
     _scrubber = [[KyoSCGlassScrubber alloc] init];
     _scrubber.exclusiveTouch = YES;
@@ -965,9 +1023,10 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     self.elapsedLabel.frame = CGRectMake(padX, timeY, 76.0, 15.0);
     self.remainingLabel.frame = CGRectMake(w - padX - 76.0, timeY, 76.0, 15.0);
 
-    // Title, tappable artist row, and trailing Like circle button (Chroma/Apple Music placement).
-    CGFloat infoY = scrubCenterY - 70.0;
+    // Title, tappable artist row, and trailing Like + Download circle buttons (Chroma/Apple Music placement).
+    CGFloat infoY = scrubCenterY - 112.0;
     CGFloat likeSide = 36.0;
+    CGFloat likeColumnX = w - padX - likeSide * 0.5;
     CGFloat infoTextW = MAX(0.0, contentW - likeSide - 12.0);
     self.baseTitleFrame = CGRectMake(padX, infoY, infoTextW, 26.0);
     self.baseArtistFrame = CGRectMake(padX, infoY + 24.0, infoTextW, 28.0);
@@ -976,13 +1035,27 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     self.artistButton.bounds = CGRectMake(0.0, 0.0, infoTextW, 28.0);
     self.artistButton.center = CGPointMake(CGRectGetMidX(self.baseArtistFrame), CGRectGetMidY(self.baseArtistFrame));
     self.likeButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
-    self.likeButton.center = CGPointMake(w - padX - likeSide * 0.5, infoY + 26.0);
+    self.likeButton.center = CGPointMake(likeColumnX, infoY + 20.0);
     if (self.likeButton.subviews.firstObject != self.likeGlassView) {
         [self.likeButton insertSubview:self.likeGlassView atIndex:0];
     }
     self.likeGlassView.frame = self.likeButton.bounds;
     KyoSCShapeGlass(self.likeGlassView, likeSide * 0.5, YES);
     self.likeGlyphView.frame = self.likeButton.bounds;
+
+    self.downloadButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
+    self.downloadButton.center = CGPointMake(likeColumnX, infoY + 60.0);
+    if (self.downloadButton.subviews.firstObject != self.downloadGlassView) {
+        [self.downloadButton insertSubview:self.downloadGlassView atIndex:0];
+    }
+    self.downloadGlassView.frame = self.downloadButton.bounds;
+    KyoSCShapeGlass(self.downloadGlassView, likeSide * 0.5, YES);
+    self.downloadGlyphView.frame = self.downloadButton.bounds;
+    self.downloadProgressLayer.frame = CGRectInset(self.downloadButton.bounds, 1.0, 1.0);
+    self.downloadProgressLayer.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.downloadProgressLayer.bounds, 1.5, 1.5)].CGPath;
+
+    CGFloat toastW = MIN(contentW, 260.0);
+    self.toastLabel.frame = CGRectMake(round((w - toastW) * 0.5), CGRectGetMaxY(self.closeButton.frame) + 6.0, toastW, 26.0);
     BOOL showExplicit = !self.explicitBadgeView.hidden;
     CGFloat artistX = 0.0;
     if (showExplicit) {
@@ -1245,6 +1318,7 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
         self.titleLabel.transform = titleTx;
         self.artistButton.transform = titleTx;
         self.likeButton.transform = CGAffineTransformMakeTranslation(0.0, round(self.lyricsLikeShiftY));
+        self.downloadButton.transform = CGAffineTransformMakeTranslation(0.0, round(self.lyricsLikeShiftY));
         CGFloat compactMaxW = MAX(0.0, self.baseTitleFrame.size.width - self.lyricsTitleShiftX);
         [self applyTitleClipMaskForView:self.titleLabel maxWidth:compactMaxW];
         [self applyTitleClipMaskForView:self.artistButton maxWidth:compactMaxW];
@@ -1262,6 +1336,7 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
         self.titleLabel.transform = CGAffineTransformIdentity;
         self.artistButton.transform = CGAffineTransformIdentity;
         self.likeButton.transform = CGAffineTransformIdentity;
+        self.downloadButton.transform = CGAffineTransformIdentity;
         self.titleLabel.layer.mask = nil;
         self.artistButton.layer.mask = nil;
         self.contextLabel.alpha = 1.0;
@@ -1389,6 +1464,18 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
             }];
         }]];
 
+        [top addObject:[UIAction actionWithTitle:@"Download MP3"
+                                           image:[UIImage systemImageNamed:@"arrow.down.circle"]
+                                      identifier:nil
+                                         handler:^(UIAction *action) {
+            KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+            if (dl.state == KyoSCDownloadStateResolving || dl.state == KyoSCDownloadStateDownloading) {
+                [dl cancel];
+            } else {
+                [dl downloadCurrentTrack];
+            }
+        }]];
+
         [top addObject:[UIAction actionWithTitle:@"Open Native Player"
                                            image:[UIImage systemImageNamed:@"arrow.up.right.square"]
                                       identifier:nil
@@ -1489,6 +1576,81 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     [self.impactHaptic impactOccurred];
     [[KyoSCPlaybackBridge shared] toggleLike];
     [self updateLikeButtonState:[[KyoSCPlaybackBridge shared] effectiveIsLiked] animated:YES];
+}
+
+- (void)handleDownloadDown:(UIControl *)sender { KyoSCApplyPressScale(sender, YES, 0.88); }
+- (void)handleDownloadCancel:(UIControl *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
+- (void)handleDownloadTapped:(UIControl *)sender {
+    KyoSCApplyPressScale(sender, NO, 1.0);
+    [self.impactHaptic impactOccurred];
+    KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+    if (dl.state == KyoSCDownloadStateResolving || dl.state == KyoSCDownloadStateDownloading) {
+        [dl cancel];
+    } else {
+        [dl downloadCurrentTrack];
+    }
+    [self updateDownloadButtonState];
+}
+
+- (void)handleDownloadStateChanged:(NSNotification *)note {
+    [self updateDownloadButtonState];
+    KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+    if (dl.state == KyoSCDownloadStateFinished) {
+        [self showToast:[NSString stringWithFormat:@"Saved: %@", dl.lastSavedPath.lastPathComponent ?: @"MP3"]];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (dl.state == KyoSCDownloadStateFinished) {
+                [dl cancel];
+                [weakSelf updateDownloadButtonState];
+            }
+        });
+    } else if (dl.state == KyoSCDownloadStateFailed) {
+        [self showToast:dl.lastError ?: @"Download failed"];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (dl.state == KyoSCDownloadStateFailed) {
+                [dl cancel];
+                [weakSelf updateDownloadButtonState];
+            }
+        });
+    }
+}
+
+- (void)showToast:(nullable NSString *)text {
+    if (text.length == 0) return;
+    self.toastLabel.text = [@"  " stringByAppendingFormat:@"%@  ", text];
+    self.toastLabel.alpha = 1.0;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.35 animations:^{
+            weakSelf.toastLabel.alpha = 0.0;
+        }];
+    });
+}
+
+- (void)updateDownloadButtonState {
+    KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+    KyoSCDownloadState state = dl.state;
+    BOOL busy = (state == KyoSCDownloadStateResolving || state == KyoSCDownloadStateDownloading);
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightMedium];
+    NSString *sym = busy ? @"xmark" : @"arrow.down.circle";
+    if (state == KyoSCDownloadStateFinished) sym = @"checkmark";
+    self.downloadGlyphView.image = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    self.downloadGlyphView.tintColor = (state == KyoSCDownloadStateFinished) ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.92];
+    self.downloadProgressLayer.hidden = !(state == KyoSCDownloadStateDownloading || state == KyoSCDownloadStateResolving);
+    if (state == KyoSCDownloadStateResolving) {
+        self.downloadProgressLayer.strokeEnd = 0.12;
+    } else if (state == KyoSCDownloadStateDownloading) {
+        self.downloadProgressLayer.strokeEnd = MAX(0.02, MIN(1.0, (double)dl.progress));
+    } else {
+        self.downloadProgressLayer.strokeEnd = 0.0;
+    }
+    if (busy && state == KyoSCDownloadStateDownloading) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf updateDownloadButtonState];
+        });
+    }
 }
 
 - (void)handleCloseTapped:(id)sender {

@@ -41,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isExplicit;
 - (BOOL)explicit;
 - (nullable id)track;
+- (nullable NSArray *)transcodings;
+- (nullable NSURL *)streamURL;
 @end
 
 @interface KyoSCUrnCompat : NSObject

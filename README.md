@@ -20,6 +20,7 @@
 - Native `UIGlassEffect` dock with floating tab bar and mini-player (suppresses SoundCloud's stock tab bar and mini-player).
 - Full-screen glass player with continuous morph transition from the mini-player, scrubber, likes sync, shuffle/repeat controls, and dynamic animated artwork backdrop (`KyoSCFlowLayer`).
 - Quick access to SoundCloud's native player and comments from the player menu (`...`), plus artist profile navigation.
+- **Download MP3**: a glass download button under the like button (also in the `...` menu) saves the current track's progressive stream to `Files → On My iPhone → SoundCloud → KyoSC Downloads`.
 
 ### Chroma OLED Theme
 - True `#000000` dark styling across layers, navigation bars, cells, bottom sheets, and SwiftUI containers.

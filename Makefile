@@ -12,6 +12,7 @@ KyoSC_FILES := \
 	Sources/Core/KyoSCFlowLayer.m \
 	Sources/Core/KyoSCArtworkLoader.m \
 	Sources/Core/KyoSCPlaybackBridge.m \
+	Sources/Core/KyoSCDownloader.m \
 	Sources/Hooks/KyoSCSideloadHooks.x \
 	Sources/Hooks/KyoSCAdBlockHooks.x \
 	Sources/Hooks/KyoSCUpsellHooks.x \

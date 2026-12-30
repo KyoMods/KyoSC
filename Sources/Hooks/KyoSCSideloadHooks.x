@@ -43,10 +43,17 @@ static const char *KyoSCAppIdentifierUTF8(void) {
     return cached;
 }
 
+static __weak id gKyoSCKeychainInstance = nil;
+
+void *KyoSCSharedKeychainInstance(void) {
+    return (__bridge void *)gKyoSCKeychainInstance;
+}
+
 static void KyoSCRemapSCKeychainGroup(id keychain) {
     if (!keychain) {
         return;
     }
+    gKyoSCKeychainInstance = keychain;
     static const char *kOriginalGroup = "group.com.soundcloud.ios";
     const char *appID = KyoSCAppIdentifierUTF8();
     if (!appID) {

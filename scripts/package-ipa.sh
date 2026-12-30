@@ -167,6 +167,14 @@ if p.get('UIDesignRequiresCompatibility') is not False:
     p['UIDesignRequiresCompatibility'] = False
     plist_dirty = True
 
+# Expose KyoSC's Documents folder in the Files app so downloaded MP3s are reachable.
+if p.get('UIFileSharingEnabled') is not True:
+    p['UIFileSharingEnabled'] = True
+    plist_dirty = True
+if p.get('LSSupportsOpeningDocumentsInPlace') is not True:
+    p['LSSupportsOpeningDocumentsInPlace'] = True
+    plist_dirty = True
+
 # SoundCloud ships CFBundleDevelopmentRegion as an array ['en']; normalize to a string
 # (matching KyoTok/KyoSign) so CoreServices/LSIconAlertManager resolves bundle metadata cleanly.
 if isinstance(p.get('CFBundleDevelopmentRegion'), list):
