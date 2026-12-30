@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <code>arm64</code> · <code>iOS 16.0+ (SDK 16.5)</code> · <code>Theos / Logos</code> · <code>UIDesignRequiresCompatibility = false</code>
+  <code>arm64</code> · <code>iOS 16.0+ (SDK 16.5)</code> · <code>Theos / Logos</code> · <code>UIDesignRequiresCompatibility = false</code> · <code>AGPL-3.0</code>
 </p>
 
 ---
@@ -126,3 +126,13 @@ The packaging script:
 5. Validates the resulting archive (`unzip -tq`, `otool -D`, `otool -L`).
 
 Sign the output IPA with your preferred signing tool (e.g. `zsign`, AltStore, SideStore, or Sideloadly) and install it on your device.
+
+---
+
+## License
+
+Copyright (C) 2026 **nurssssky** / **KyoSC** contributors.
+
+KyoSC is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the full text in [`LICENSE`](LICENSE).
+
+Third-party components or code taken from upstream projects remain subject to their respective upstream licenses.
