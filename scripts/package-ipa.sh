@@ -111,12 +111,6 @@ PY
         cp "$icon" "$app/$base"
         icon_files+=("$app/$base")
     done
-
-    # Also overwrite legacy AppIcon* fallback PNGs with Classic primary icon.
-    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary60x60@2x.png" "$app/AppIcon60x60@2x.png"
-    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary60x60@3x.png" "$app/AppIcon60x60@3x.png"
-    cp "$root/Assets/AppIcons/PNG/KyoCloudPrimary76x76@2x~ipad.png" "$app/AppIcon76x76@2x~ipad.png"
-    icon_files+=("$app/AppIcon60x60@2x.png" "$app/AppIcon60x60@3x.png" "$app/AppIcon76x76@2x~ipad.png")
 fi
 
 ldid -r "$main"
@@ -173,9 +167,15 @@ if p.get('UIDesignRequiresCompatibility') is not False:
     p['UIDesignRequiresCompatibility'] = False
     plist_dirty = True
 
+# SoundCloud ships CFBundleDevelopmentRegion as an array ['en']; normalize to a string
+# (matching KyoTok/KyoSign) so CoreServices/LSIconAlertManager resolves bundle metadata cleanly.
+if isinstance(p.get('CFBundleDevelopmentRegion'), list):
+    p['CFBundleDevelopmentRegion'] = str(p['CFBundleDevelopmentRegion'][0]) if p['CFBundleDevelopmentRegion'] else 'en'
+    plist_dirty = True
+
 # Configure KyoCloud Classic as CFBundlePrimaryIcon (NO CFBundleIconName so iOS ignores
 # SoundCloud's Assets.car!) and register all 8 alternate KyoCloud icons + SoundCloudOriginal
-# using the exact 60x60 / 76x76 / 83.5x83.5 schema verified working in KyoSign.
+# matching KyoTok's exact 60x60 / 76x76 schema with UIPrerenderedIcon = True.
 if icons_dir.is_dir():
     alt_prefixes = sorted({
         f.name.split('60x60')[0]
@@ -200,12 +200,12 @@ if icons_dir.is_dir():
     }
     p['CFBundleIcons~ipad'] = {
         'CFBundlePrimaryIcon': {
-            'CFBundleIconFiles': ['KyoCloudPrimary60x60', 'KyoCloudPrimary76x76', 'KyoCloudPrimary83.5x83.5'],
+            'CFBundleIconFiles': ['KyoCloudPrimary60x60', 'KyoCloudPrimary76x76'],
             'UIPrerenderedIcon': True,
         },
         'CFBundleAlternateIcons': {
             name: {
-                'CFBundleIconFiles': [f'{name}60x60', f'{name}76x76', f'{name}83.5x83.5'],
+                'CFBundleIconFiles': [f'{name}60x60', f'{name}76x76'],
                 'UIPrerenderedIcon': True,
             }
             for name in alt_prefixes

@@ -143,6 +143,12 @@
 - (void)presentViewWithIsShinyOnboardingActive:(BOOL)active;
 @end
 
+@interface _TtC12SCCollection13AppIconHelper : NSObject
+- (void)resetAppIconIfNeeded;
+- (void)resetAppIconIfPremium;
+- (void)resetAppIcon;
+@end
+
 @interface _TtC12SCFoundation8Keychain : NSObject
 - (BOOL)hasCredential;
 - (id)credential;

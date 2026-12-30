@@ -1,71 +1,25 @@
 #import "KyoSCAppIconManager.h"
+#import <errno.h>
 #import <os/log.h>
 
 NSNotificationName const KyoSCAppIconDidChangeNotification = @"kyosc.appIcon.didChange";
 
-@interface KyoSCLSBundleProxyCompat : NSObject
-+ (nullable instancetype)bundleProxyForCurrentProcess;
-- (void)setAlternateIconName:(nullable NSString *)name withResult:(void (^)(BOOL success, NSError * _Nullable error))result;
-@end
-
 static BOOL gKyoSCHasAppliedIcon = NO;
 static NSString * _Nullable gKyoSCAppliedIconName = nil;
 
-static NSError *KyoSCFormatIconError(NSError *error, NSString *stage) {
+static NSError *KyoSCFormatIconError(NSError *error) {
     if (!error) {
         return [NSError errorWithDomain:@"KyoSCAppIcon"
                                    code:-1
-                               userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@ failed without an error object.", stage]}];
+                               userInfo:@{NSLocalizedDescriptionKey: @"Could not change app icon."}];
     }
-    NSMutableString *detail = [NSMutableString stringWithFormat:@"%@\n(%@ #%ld via %@)",
-                               error.localizedDescription ?: @"Unknown error",
-                               error.domain ?: @"unknown",
-                               (long)error.code,
-                               stage];
-    NSDictionary *ui = error.userInfo;
-    NSString *lsFn = ui[@"_LSFunction"];
-    NSString *lsFile = ui[@"_LSFile"];
-    id lsLine = ui[@"_LSLine"];
-    if (lsFn.length || lsFile.length) {
-        [detail appendFormat:@"\n%@ (%@:%@)", lsFn ?: @"", lsFile ?: @"", lsLine ?: @""];
-    }
-    NSError *underlying = ui[NSUnderlyingErrorKey];
-    if ([underlying isKindOfClass:[NSError class]]) {
-        [detail appendFormat:@"\nCause: %@ (%@ #%ld)",
-         underlying.localizedDescription ?: @"", underlying.domain ?: @"", (long)underlying.code];
+    NSString *desc = error.localizedDescription ?: @"Unknown error";
+    if ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == EAGAIN) {
+        desc = [NSString stringWithFormat:@"%@\n\nRestart your iPhone to reset LaunchServices (lsd) if this persists.", desc];
     }
     return [NSError errorWithDomain:error.domain ?: @"KyoSCAppIcon"
                                code:error.code
-                           userInfo:@{NSLocalizedDescriptionKey: detail}];
-}
-
-static void KyoSCTryLSApplicationProxyIcon(NSString * _Nullable target,
-                                           NSError * _Nullable publicError,
-                                           void (^completion)(BOOL success, NSError * _Nullable error)) {
-    Class lsProxyClass = NSClassFromString(@"LSApplicationProxy") ?: NSClassFromString(@"LSBundleProxy");
-    if (!lsProxyClass || ![lsProxyClass respondsToSelector:@selector(bundleProxyForCurrentProcess)]) {
-        os_log_error(OS_LOG_DEFAULT, "KyoSC icon fallback unavailable: LSApplicationProxy missing");
-        completion(NO, KyoSCFormatIconError(publicError, @"UIApplication"));
-        return;
-    }
-    KyoSCLSBundleProxyCompat *proxy = (KyoSCLSBundleProxyCompat *)[(Class)lsProxyClass bundleProxyForCurrentProcess];
-    if (!proxy || ![proxy respondsToSelector:@selector(setAlternateIconName:withResult:)]) {
-        os_log_error(OS_LOG_DEFAULT, "KyoSC icon fallback unavailable: proxy=%{public}@", proxy);
-        completion(NO, KyoSCFormatIconError(publicError, @"UIApplication"));
-        return;
-    }
-    os_log(OS_LOG_DEFAULT, "KyoSC trying LSApplicationProxy setAlternateIconName:%{public}@", target ?: @"<primary>");
-    [proxy setAlternateIconName:target withResult:^(BOOL success, NSError * _Nullable proxyError) {
-        if (success && !proxyError) {
-            os_log(OS_LOG_DEFAULT, "KyoSC LSApplicationProxy icon switch succeeded: %{public}@", target ?: @"<primary>");
-            completion(YES, nil);
-            return;
-        }
-        os_log_error(OS_LOG_DEFAULT, "KyoSC LSApplicationProxy icon switch failed: %{public}@ (%{public}@ #%ld, info=%{public}@)",
-                     proxyError.localizedDescription, proxyError.domain, (long)proxyError.code, proxyError.userInfo);
-        NSError *chosen = proxyError ?: publicError;
-        completion(NO, KyoSCFormatIconError(chosen, @"LSApplicationProxy"));
-    }];
+                           userInfo:@{NSLocalizedDescriptionKey: desc}];
 }
 
 @interface KyoSCAppIconOption ()
@@ -245,8 +199,8 @@ static void KyoSCTryLSApplicationProxyIcon(NSString * _Nullable target,
             });
         };
 
-        os_log(OS_LOG_DEFAULT, "KyoSC setAlternateIconName:%{public}@ (current=%{public}@, sys=%{public}@, state=%ld)",
-               target ?: @"<primary>", current ?: @"<primary>", app.alternateIconName ?: @"<primary>", (long)app.applicationState);
+        os_log(OS_LOG_DEFAULT, "KyoSC setAlternateIconName:%{public}@ (current=%{public}@, sys=%{public}@)",
+               target ?: @"<primary>", current ?: @"<primary>", app.alternateIconName ?: @"<primary>");
 
         [app setAlternateIconName:target completionHandler:^(NSError * _Nullable error) {
             if (!error) {
@@ -256,11 +210,7 @@ static void KyoSCTryLSApplicationProxyIcon(NSString * _Nullable target,
             }
             os_log_error(OS_LOG_DEFAULT, "KyoSC UIApplication icon switch failed: %{public}@ (%{public}@ #%ld, info=%{public}@)",
                          error.localizedDescription, error.domain, (long)error.code, error.userInfo);
-            // Fallback directly to LSApplicationProxy to bypass LSIconAlertManager EAGAIN (#35)
-            // and stuck confirmation alert tokens on iOS 26/27.
-            KyoSCTryLSApplicationProxyIcon(target, error, ^(BOOL ok, NSError * _Nullable proxyErr) {
-                finish(ok, proxyErr);
-            });
+            finish(NO, KyoSCFormatIconError(error));
         }];
     };
     if ([NSThread isMainThread]) {

@@ -123,6 +123,24 @@
 %end
 %end
 
+%group SCAppIconHelperHooks
+%hook _TtC12SCCollection13AppIconHelper
+
+- (void)resetAppIconIfNeeded {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked AppIconHelper.resetAppIconIfNeeded");
+}
+
+- (void)resetAppIconIfPremium {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked AppIconHelper.resetAppIconIfPremium");
+}
+
+- (void)resetAppIcon {
+    os_log(OS_LOG_DEFAULT, "KyoSC blocked AppIconHelper.resetAppIcon");
+}
+
+%end
+%end
+
 %group UpsellHostingDismissHooks
 %hook UIViewController
 
@@ -152,6 +170,7 @@ void KyoSCInitUpsellHooks(void) {
     if (objc_getClass("_TtC10SoundCloud22UpsellDeeplinkLauncher")) { %init(UpsellDeeplinkLauncherHooks); installed++; }
     if (objc_getClass("_TtC10SoundCloud26GoOnboardingViewController")) { %init(GoOnboardingHooks); installed++; }
     if (objc_getClass("SubscriptionOnboardingPresenter")) { %init(SubscriptionOnboardingHooks); installed++; }
+    if (objc_getClass("_TtC12SCCollection13AppIconHelper")) { %init(SCAppIconHelperHooks); installed++; }
     if (objc_getClass("UIViewController")) { %init(UpsellHostingDismissHooks); installed++; }
     [[NSUserDefaults standardUserDefaults] setObject:[NSDate date] forKey:@"AppStartUpsellLastSeenDateKey"];
     os_log(OS_LOG_DEFAULT, "KyoSC upsell hooks initialized (installed=%{public}lu)", (unsigned long)installed);
