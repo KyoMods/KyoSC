@@ -3,6 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSNotificationName const KyoSCSettingsDidChangeNotification;
+FOUNDATION_EXPORT NSString * const KyoSCVersion;
 
 FOUNDATION_EXPORT NSString * const KyoSCKeyGlassEnabled;
 FOUNDATION_EXPORT NSString * const KyoSCKeyHomeGlassEnabled;

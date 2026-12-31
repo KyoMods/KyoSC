@@ -5,6 +5,7 @@
 #import "KyoSCLyrics.h"
 
 NSNotificationName const KyoSCSettingsDidChangeNotification = @"kyosc.settings.didChange";
+NSString * const KyoSCVersion = @"v1";
 
 NSString * const KyoSCKeyGlassEnabled        = @"kyosc.glass.enabled";
 NSString * const KyoSCKeyHomeGlassEnabled    = @"kyosc.glass.homeEnabled";
@@ -194,6 +195,17 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     return row;
 }
 
+static NSString *KyoSCSettingsFooterText(void) {
+    id rawVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *appVersion = [rawVersion isKindOfClass:[NSString class]]
+        ? [(NSString *)rawVersion stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (appVersion.length > 0) {
+        return [NSString stringWithFormat:@"KyoSC %@ · SoundCloud %@", KyoSCVersion, appVersion];
+    }
+    return [NSString stringWithFormat:@"KyoSC %@", KyoSCVersion];
+}
+
 - (void)buildSections {
     __weak typeof(self) weakSelf = self;
     KyoSCSettingRow *appIconRow = [[KyoSCSettingRow alloc] init];
@@ -274,7 +286,7 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     KyoSCSettingSection *providers = [[KyoSCSettingSection alloc] init];
     providers.header = @"Lyrics Services";
     providers.rows = providerRows;
-    providers.footer = @"KyoSC";
+    providers.footer = KyoSCSettingsFooterText();
 
     self.sections = @[appearance, general, player, lyrics, providers];
 }
