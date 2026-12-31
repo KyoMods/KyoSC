@@ -5,7 +5,7 @@
 <h1 align="center">KyoSC</h1>
 
 <p align="center">
-  iOS tweak for <strong>SoundCloud 9.3.0</strong> (<code>com.soundcloud.TouchApp</code>) with native Liquid Glass UI, Chroma OLED theme, karaoke lyrics, ad & upsell removal, sideloading fixes, and 9 alternate KyoCloud app icons.
+  iOS tweak for <strong>SoundCloud 9.3.0</strong> (<code>com.soundcloud.TouchApp</code>) packaged under <code>app.kyosc.ios</code> (<code>app.kyosc.ios.*</code> for <code>PlugIns/*.appex</code>), with native Liquid Glass UI, Chroma OLED theme, karaoke lyrics, ad & upsell removal, sideloading fixes, and 9 alternate KyoCloud app icons.
 </p>
 
 <p align="center">
@@ -122,7 +122,7 @@ Output: `build/theos/KyoSC-9.3.0-inject-only-unsigned.ipa`
 The packaging script:
 1. Builds `KyoSC.dylib` and removes existing signatures (`ldid -r`).
 2. Injects `LC_LOAD_DYLIB` for `@executable_path/Frameworks/KyoSC.dylib` into the SoundCloud Mach-O binary.
-3. Sets `UIDesignRequiresCompatibility = false` in `Info.plist` for native Liquid Glass on iOS 26/27.
+3. Rewrites `CFBundleIdentifier` to `app.kyosc.ios` (and `app.kyosc.ios.*` plus any `com.soundcloud.TouchApp` references in `PlugIns/*.appex/Info.plist`), strips old `_CodeSignature` directories from the app and its extensions, and sets `UIDesignRequiresCompatibility = false` in `Info.plist` for native Liquid Glass on iOS 26/27.
 4. Copies all `Assets/AppIcons/PNG/KyoCloud-*.png` assets into `Payload/SoundCloud.app/` and merges them into `CFBundleIcons` and `CFBundleIcons~ipad`.
 5. Validates the resulting archive (`unzip -tq`, `otool -D`, `otool -L`).
 

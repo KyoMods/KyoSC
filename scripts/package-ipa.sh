@@ -18,6 +18,7 @@ main=$app/SoundCloud
 lib=$app/Frameworks/KyoSC.dylib
 
 unzip -q "$sourceIPA" "$main" "$app/Info.plist" "$app/AppIcon60x60@2x.png" "$app/AppIcon76x76@2x~ipad.png"
+unzip -q "$sourceIPA" "$app/PlugIns/*.appex/Info.plist" 2>/dev/null || true
 mkdir -p "$app/Frameworks"
 cp "$out/KyoSC.dylib" "$lib"
 
@@ -230,12 +231,44 @@ if icons_dir.is_dir():
 if plist_dirty:
     info.write_bytes(plistlib.dumps(p, fmt=plistlib.FMT_BINARY))
 
+# Rewrite CFBundleIdentifier and any com.soundcloud.TouchApp references in PlugIns/*.appex/Info.plist.
+def rewrite_bundle_refs(obj, old_id, new_id):
+    changed = False
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            nv, c = rewrite_bundle_refs(v, old_id, new_id)
+            if c:
+                obj[k] = nv
+                changed = True
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            nv, c = rewrite_bundle_refs(v, old_id, new_id)
+            if c:
+                obj[i] = nv
+                changed = True
+    elif isinstance(obj, str) and (obj == old_id or obj.startswith(old_id + '.')):
+        return new_id + obj[len(old_id):], True
+    return obj, changed
+
+plugins_dir = app_dir / 'PlugIns'
+if plugins_dir.is_dir():
+    for ext_info in sorted(plugins_dir.glob('*.appex/Info.plist')):
+        ep = plistlib.loads(ext_info.read_bytes())
+        _, ep_dirty = rewrite_bundle_refs(ep, 'com.soundcloud.TouchApp', target_bundle_id)
+        if ep_dirty:
+            ext_info.write_bytes(plistlib.dumps(ep, fmt=plistlib.FMT_BINARY))
+
 print(version)
 PY
 )
 
-zip -q "$sourceIPA" --out unsigned.ipa -d "$app/_CodeSignature/*"
-zip -q unsigned.ipa "$main" "$lib" "$app/Info.plist" "${icon_files[@]}"
+ext_plists=()
+while IFS= read -r -d '' f; do
+    ext_plists+=("$f")
+done < <(find "$app/PlugIns" -maxdepth 2 -path '*.appex/Info.plist' -print0 2>/dev/null | sort -z || true)
+
+zip -q "$sourceIPA" --out unsigned.ipa -d "$app/_CodeSignature/*" "$app/PlugIns/*.appex/_CodeSignature/*"
+zip -q unsigned.ipa "$main" "$lib" "$app/Info.plist" "${icon_files[@]}" "${ext_plists[@]}"
 unzip -tq unsigned.ipa
 unzip -p unsigned.ipa "$main" | cmp - "$main"
 unzip -p unsigned.ipa "$lib" | cmp - "$lib"
