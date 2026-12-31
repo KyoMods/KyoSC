@@ -117,7 +117,7 @@ fi
 ldid -r "$main"
 ldid -r "$lib"
 
-version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" "$app" "${TARGET_BUNDLE_ID:-app.kyosc.ios}" <<'PY'
+version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" "$app" "${TARGET_BUNDLE_ID:-app.kyosc.ios}" "${TARGET_DISPLAY_NAME:-KyoSC}" <<'PY'
 import sys, struct, plistlib, pathlib
 
 exe, info, icons_dir, app_dir = map(pathlib.Path, sys.argv[1:5])
@@ -167,6 +167,13 @@ target_bundle_id = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else 'app.ky
 if p.get('CFBundleIdentifier') != target_bundle_id:
     p['CFBundleIdentifier'] = target_bundle_id
     plist_dirty = True
+
+# Use unified KyoSC display name (override with TARGET_DISPLAY_NAME=... if needed).
+target_display_name = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else 'KyoSC'
+for name_key in ('CFBundleDisplayName', 'CFBundleName'):
+    if p.get(name_key) != target_display_name:
+        p[name_key] = target_display_name
+        plist_dirty = True
 
 # Disable legacy UI compatibility mode so iOS 26/27 renders real Liquid Glass
 # (Liquid Glass plist).
