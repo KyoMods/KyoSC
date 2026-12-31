@@ -163,12 +163,18 @@ NSString * const KyoSCKeyShowExplicitBadge   = @"kyosc.showExplicit";
     _tableView.dataSource = self;
     _tableView.delegate = self;
     [_tableView registerClass:[KyoSCSwitchCell class] forCellReuseIdentifier:@"switch"];
+    [self configureTableFooter];
     [self.view addSubview:_tableView];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleAppIconDidChange)
                                                  name:KyoSCAppIconDidChangeNotification
                                                object:nil];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updateTableFooterLayout];
 }
 
 - (void)dealloc {
@@ -204,6 +210,53 @@ static NSString *KyoSCSettingsFooterText(void) {
         return [NSString stringWithFormat:@"KyoSC %@ · SoundCloud %@", KyoSCVersion, appVersion];
     }
     return [NSString stringWithFormat:@"KyoSC %@", KyoSCVersion];
+}
+
+- (void)configureTableFooter {
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.tableView.bounds), 1)];
+    footer.backgroundColor = [UIColor clearColor];
+
+    UILabel *label = [[UILabel alloc] init];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.text = KyoSCSettingsFooterText();
+    label.textAlignment = NSTextAlignmentCenter;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.textColor = [UIColor secondaryLabelColor];
+    label.numberOfLines = 0;
+
+    [footer addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor constant:20.0],
+        [label.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor constant:-20.0],
+        [label.topAnchor constraintEqualToAnchor:footer.topAnchor constant:8.0],
+        [label.bottomAnchor constraintEqualToAnchor:footer.bottomAnchor constant:-24.0],
+    ]];
+
+    self.tableView.tableFooterView = footer;
+    [self updateTableFooterLayout];
+}
+
+- (void)updateTableFooterLayout {
+    UIView *footer = self.tableView.tableFooterView;
+    if (!footer) {
+        return;
+    }
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    if (width <= 0.0) {
+        return;
+    }
+    CGSize target = CGSizeMake(width, UILayoutFittingCompressedSize.height);
+    CGSize fitted = [footer systemLayoutSizeFittingSize:target
+                          withHorizontalFittingPriority:UILayoutPriorityRequired
+                                verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGRect frame = footer.frame;
+    if (fabs(CGRectGetWidth(frame) - width) > 0.5 || fabs(CGRectGetHeight(frame) - fitted.height) > 0.5) {
+        frame.size.width = width;
+        frame.size.height = fitted.height;
+        footer.frame = frame;
+        self.tableView.tableFooterView = footer;
+    }
 }
 
 - (void)buildSections {
@@ -286,7 +339,6 @@ static NSString *KyoSCSettingsFooterText(void) {
     KyoSCSettingSection *providers = [[KyoSCSettingSection alloc] init];
     providers.header = @"Lyrics Services";
     providers.rows = providerRows;
-    providers.footer = KyoSCSettingsFooterText();
 
     self.sections = @[appearance, general, player, lyrics, providers];
 }
