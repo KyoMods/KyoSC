@@ -72,7 +72,7 @@ static NSString *KyoSCOAuthAccessToken(void) {
 
 static NSString *KyoSCDownloadSafeComponent(NSString *raw) {
     if (![raw isKindOfClass:NSString.class] || raw.length == 0) return @"";
-    NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"] invertedSet];
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
     NSMutableString *out = [NSMutableString stringWithCapacity:raw.length];
     for (NSUInteger i = 0; i < raw.length; i++) {
         unichar c = [raw characterAtIndex:i];
@@ -81,7 +81,7 @@ static NSString *KyoSCDownloadSafeComponent(NSString *raw) {
     }
     NSString *trimmed = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (trimmed.length > 120) trimmed = [trimmed substringToIndex:120];
-    return trimmed.length > 0 ? trimmed : @"track";
+    return trimmed;
 }
 
 static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protocol) {
@@ -103,6 +103,8 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
 @property (nonatomic, copy, readwrite, nullable) NSString *currentTitle;
 @property (nonatomic, copy, readwrite, nullable) NSString *lastSavedPath;
 @property (nonatomic, copy, readwrite, nullable) NSString *lastError;
+@property (nonatomic, strong, nullable) NSURL *capturedStreamURL;
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *capturedStreamHeaders;
 @end
 
 @implementation KyoSCDownloader
@@ -164,6 +166,14 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
     self.state = KyoSCDownloadStateIdle;
 }
 
+- (void)noteStreamingURL:(nullable NSURL *)url headers:(nullable NSDictionary<NSString *, NSString *> *)headers {
+    if (!url) return;
+    self.capturedStreamURL = url;
+    self.capturedStreamHeaders = headers;
+    os_log(OS_LOG_DEFAULT, "KyoSC Download: captured streaming URL %{public}@ headers=%{public}@",
+           url.absoluteString ?: @"", headers.allKeys ?: @[]);
+}
+
 - (void)downloadCurrentTrack {
     [self downloadItem:[[KyoSCPlaybackBridge shared] currentItem]];
 }
@@ -179,8 +189,11 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
     }
     [self cancel];
 
-    NSString *title = [item respondsToSelector:@selector(title)] ? ([(KyoSCPlayQueueItemAPI *)item title] ?: @"track") : @"track";
-    NSString *artist = [item respondsToSelector:@selector(artistName)] ? ([(KyoSCPlayQueueItemAPI *)item artistName] ?: @"") : @"";
+    NSString *title = [item respondsToSelector:@selector(title)] ? [(KyoSCPlayQueueItemAPI *)item title] : nil;
+    if (title.length == 0) title = [[KyoSCPlaybackBridge shared] currentTitle];
+    if (title.length == 0) title = @"track";
+    NSString *artist = [item respondsToSelector:@selector(artistName)] ? [(KyoSCPlayQueueItemAPI *)item artistName] : nil;
+    if (artist.length == 0) artist = [[KyoSCPlaybackBridge shared] currentArtist] ?: @"";
     self.currentTitle = title;
     self.lastError = nil;
     self.lastSavedPath = nil;
@@ -205,42 +218,63 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
         transcodings = (NSArray<KyoSCTranscodingCompat *> *)value;
     }
 
+    os_log(OS_LOG_DEFAULT, "KyoSC Download: item=%{public}@ transcodings=%{public}lu transcodingsType=%{public}@ streamURL=%{public}@",
+           NSStringFromClass([item class]), (unsigned long)transcodings.count,
+           value ? NSStringFromClass([value class]) : @"nil",
+           KyoSCSafeValue(item, @"streamURL") ?: @"nil");
+    for (id t in transcodings) {
+        os_log(OS_LOG_DEFAULT, "KyoSC Download:  candidate %{public}@ url=%{public}@",
+               NSStringFromClass([t class]), KyoSCStringFromValue(KyoSCSafeValue(t, @"url")) ?: @"nil");
+    }
+
     KyoSCTranscodingCompat *progressive = nil;
     KyoSCTranscodingCompat *fallback = nil;
     for (KyoSCTranscodingCompat *t in transcodings) {
-        if (![t respondsToSelector:@selector(url)]) continue;
-        NSURL *u = KyoSCURLFromValue([t url]);
+        NSURL *u = KyoSCURLFromValue(KyoSCSafeValue(t, @"url"));
         if (!u) continue;
-        if (fallback == nil) fallback = t;
-        NSString *protocol = nil;
-        NSString *mime = nil;
-        if ([t respondsToSelector:@selector(format)]) {
-            id f = [t format];
-            if (f && [f respondsToSelector:@selector(protocol)]) protocol = KyoSCStringFromValue((KyoSCTranscodingFormatCompat *)f);
-            if (f && [f respondsToSelector:@selector(mimeType)]) mime = KyoSCStringFromValue((KyoSCTranscodingFormatCompat *)f);
-        }
-        BOOL isProgressive = [protocol.lowercaseString containsString:@"progressive"] ||
-                             [mime.lowercaseString containsString:@"mpeg"] ||
-                             [mime.lowercaseString containsString:@"mp3"];
-        BOOL snipped = [t respondsToSelector:@selector(snipped)] && KyoSCBoolFromValue([t snipped]);
+        BOOL snipped = KyoSCBoolFromValue(KyoSCSafeValue(t, @"snipped"));
+        NSString *preset = KyoSCStringFromValue(KyoSCSafeValue(t, @"preset"));
+        NSString *quality = KyoSCStringFromValue(KyoSCSafeValue(t, @"quality"));
+        id fmt = KyoSCSafeValue(t, @"format");
+        NSString *protocol = KyoSCStringFromValue(KyoSCSafeValue(fmt, @"protocol"));
+        NSString *mime = KyoSCStringFromValue(KyoSCSafeValue(fmt, @"mimeType"));
+        os_log(OS_LOG_DEFAULT, "KyoSC Download:  transcoding path=%{public}@ protocol=%{public}@ mime=%{public}@ preset=%{public}@ quality=%{public}@ snipped=%d fmt=%{public}@",
+               u.path, protocol ?: @"?", mime ?: @"?", preset ?: @"?", quality ?: @"?", snipped, NSStringFromClass([fmt class]) ?: @"nil");
+
+        NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@ %@",
+                              protocol ?: @"", mime ?: @"", preset ?: @"", u.path ?: @""].lowercaseString;
+        // NOTE: SoundCloud's HLS transcodings report mime "audio/mpegurl", which contains
+        // "mpeg" — so HLS must be detected first and never treated as progressive.
+        BOOL isHLS = [haystack containsString:@"hls"] || [haystack containsString:@"fairplay"] ||
+                     [mime.lowercaseString containsString:@"mpegurl"];
+        BOOL isProgressive = !isHLS && ([haystack containsString:@"progressive"] ||
+                                        [preset.lowercaseString containsString:@"mp3"] ||
+                                        [mime.lowercaseString containsString:@"mpeg"] ||
+                                        [mime.lowercaseString containsString:@"mp3"] ||
+                                        [u.path.lowercaseString containsString:@"/progressive"]);
         if (isProgressive && !snipped) {
             progressive = t;
             break;
         }
+        if (!isHLS && fallback == nil) fallback = t;
     }
 
     NSString *ext = @"mp3";
     KyoSCTranscodingCompat *chosen = progressive ?: fallback;
     if (chosen) {
-        NSString *mime = nil;
-        NSString *protocol = nil;
-        if ([chosen respondsToSelector:@selector(format)]) {
-            id f = [chosen format];
-            if (f && [f respondsToSelector:@selector(mimeType)]) mime = KyoSCStringFromValue((KyoSCTranscodingFormatCompat *)f);
-            if (f && [f respondsToSelector:@selector(protocol)]) protocol = KyoSCStringFromValue((KyoSCTranscodingFormatCompat *)f);
-        }
+        id fmt = KyoSCSafeValue(chosen, @"format");
+        NSString *mime = KyoSCStringFromValue(KyoSCSafeValue(fmt, @"mimeType"));
+        NSString *protocol = KyoSCStringFromValue(KyoSCSafeValue(fmt, @"protocol"));
         ext = KyoSCDownloadExtensionForMime(mime, protocol);
-        NSURL *transcodingURL = KyoSCURLFromValue([chosen url]);
+        NSURL *transcodingURL = KyoSCURLFromValue(KyoSCSafeValue(chosen, @"url"));
+        BOOL hlsChosen = [protocol.lowercaseString containsString:@"hls"] ||
+                         [mime.lowercaseString containsString:@"mpegurl"] ||
+                         [transcodingURL.path.lowercaseString containsString:@"/hls"];
+        if (hlsChosen) {
+            ext = @"m3u8";
+        } else {
+            ext = @"mp3";
+        }
         os_log(OS_LOG_DEFAULT, "KyoSC Download: resolving transcoding (protocol=%{public}@ mime=%{public}@) %{public}@",
                protocol ?: @"?", mime ?: @"?", transcodingURL.absoluteString ?: @"");
         __weak typeof(self) weakSelf = self;
@@ -253,6 +287,7 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
             }
             // Some items expose a ready-to-use stream URL; try it as a second chance.
             NSURL *fallbackURL = KyoSCURLFromValue(KyoSCSafeValue(source, @"streamURL"));
+            if (!fallbackURL) fallbackURL = strongSelf.capturedStreamURL;
             if (fallbackURL && ![fallbackURL isEqual:transcodingURL]) {
                 [strongSelf resolveTranscodingURL:fallbackURL completion:^(NSURL *secondURL) {
                     __strong typeof(weakSelf) inner = weakSelf;
@@ -272,8 +307,9 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
         return;
     }
 
-    // 2. No transcodings: try streamURL directly.
+    // 2. No transcodings: try streamURL directly (or the URL captured from playback).
     NSURL *streamURLValue = KyoSCURLFromValue(KyoSCSafeValue(source, @"streamURL"));
+    if (!streamURLValue) streamURLValue = self.capturedStreamURL;
     if (streamURLValue) {
         NSURL *direct = streamURLValue;
         if ([direct.host containsString:@"sndcdn"] || [direct.path containsString:@".mp3"] || [direct.path containsString:@".m4a"]) {
@@ -296,7 +332,24 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
     self.state = KyoSCDownloadStateFailed;
 }
 
-/// Fetch a SoundCloud transcoding endpoint; it answers with {"url": "<direct media url>"}.
+static BOOL KyoSCIsDirectMediaResponse(NSURLResponse * _Nullable response, NSURL *originalURL) {
+    if (![response isKindOfClass:[NSHTTPURLResponse class]]) return NO;
+    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+    if (http.statusCode < 200 || http.statusCode >= 300 || !http.URL) return NO;
+    NSString *mime = http.MIMEType.lowercaseString ?: @"";
+    if ([mime hasPrefix:@"audio/"] ||
+        [mime isEqualToString:@"application/octet-stream"] ||
+        [mime containsString:@"mpegurl"]) {
+        return YES;
+    }
+    if (![http.URL isEqual:originalURL] && [http.URL.host.lowercaseString containsString:@"sndcdn"]) {
+        return YES;
+    }
+    return NO;
+}
+
+/// Fetch a SoundCloud transcoding endpoint; it answers with {"url": "<direct media url>"}
+/// or redirects straight to the CDN audio file.
 - (void)resolveTranscodingURL:(NSURL *)transcodingURL completion:(void (^)(NSURL * _Nullable))completion {
     if (!transcodingURL) {
         completion(nil);
@@ -310,15 +363,33 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
     NSURLRequest *req = [self transcodingRequestForURL:transcodingURL authorized:NO];
     NSURLSessionDataTask *task = [self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSURL *direct = [self directURLFromResponseData:data error:error];
+        if (!direct && !error && KyoSCIsDirectMediaResponse(response, transcodingURL)) {
+            direct = response.URL;
+            os_log(OS_LOG_DEFAULT, "KyoSC Download: resolve redirected directly to media mime=%{public}@ url=%{public}@",
+                   response.MIMEType ?: @"?", direct.absoluteString ?: @"");
+        }
         NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)response statusCode] : 0;
         if (!direct && (status == 401 || status == 403)) {
             NSURLRequest *authReq = [self transcodingRequestForURL:transcodingURL authorized:YES];
             if (authReq) {
                 NSURLSessionDataTask *retry = [self.session dataTaskWithRequest:authReq completionHandler:^(NSData *retryData, NSURLResponse *retryResponse, NSError *retryError) {
                     NSURL *retryDirect = [self directURLFromResponseData:retryData error:retryError];
+                    if (!retryDirect && !retryError && KyoSCIsDirectMediaResponse(retryResponse, transcodingURL)) {
+                        retryDirect = retryResponse.URL;
+                        os_log(OS_LOG_DEFAULT, "KyoSC Download: authenticated resolve redirected directly to media mime=%{public}@ url=%{public}@",
+                               retryResponse.MIMEType ?: @"?", retryDirect.absoluteString ?: @"");
+                    }
+                    NSInteger retryStatus = [retryResponse isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)retryResponse statusCode] : 0;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (!retryDirect) {
-                            os_log(OS_LOG_DEFAULT, "KyoSC Download: authenticated resolve failed %{public}@", transcodingURL.absoluteString ?: @"");
+                            os_log(OS_LOG_DEFAULT, "KyoSC Download: authenticated resolve failed status=%ld mime=%{public}@ len=%lu final=%{public}@ body=%{public}@ err=%{public}@ %{public}@",
+                                   (long)retryStatus,
+                                   retryResponse.MIMEType ?: @"?",
+                                   (unsigned long)retryData.length,
+                                   retryResponse.URL.absoluteString ?: @"?",
+                                   retryData.length > 0 ? ([[NSString alloc] initWithData:[retryData subdataWithRange:NSMakeRange(0, MIN(retryData.length, 300))] encoding:NSUTF8StringEncoding] ?: @"<binary>") : @"<empty>",
+                                   retryError.localizedDescription ?: @"",
+                                   transcodingURL.absoluteString ?: @"");
                         }
                         completion(retryDirect);
                     });
@@ -328,11 +399,14 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
                 return;
             }
         }
+        if (!direct) {
+            os_log(OS_LOG_DEFAULT, "KyoSC Download: resolve failed (status=%ld mime=%{public}@ len=%lu err=%{public}@ body=%{public}@) %{public}@",
+                   (long)status, response.MIMEType ?: @"?", (unsigned long)data.length,
+                   error.localizedDescription ?: @"no url",
+                   data.length > 0 ? ([[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, MIN(data.length, 200))] encoding:NSUTF8StringEncoding] ?: @"<binary>") : @"<empty>",
+                   transcodingURL.absoluteString ?: @"");
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!direct) {
-                os_log(OS_LOG_DEFAULT, "KyoSC Download: resolve failed (status=%ld %{public}@) %{public}@",
-                       (long)status, error.localizedDescription ?: @"no url", transcodingURL.absoluteString ?: @"");
-            }
             completion(direct);
         });
     }];
@@ -366,8 +440,18 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
         [self failWithMessage:@"Invalid audio URL."];
         return;
     }
-    NSString *base = [[KyoSCDownloadSafeComponent(artist) stringByAppendingString:@" - "] stringByAppendingString:KyoSCDownloadSafeComponent(title)];
-    if ([base hasPrefix:@" - "]) base = [base substringFromIndex:3];
+    NSString *safeArtist = KyoSCDownloadSafeComponent(artist);
+    NSString *safeTitle = KyoSCDownloadSafeComponent(title);
+    NSString *base;
+    if (safeArtist.length > 0 && safeTitle.length > 0) {
+        base = [NSString stringWithFormat:@"%@ - %@", safeArtist, safeTitle];
+    } else if (safeTitle.length > 0) {
+        base = safeTitle;
+    } else if (safeArtist.length > 0) {
+        base = safeArtist;
+    } else {
+        base = @"track";
+    }
     NSString *fileName = [base stringByAppendingPathExtension:ext ?: @"mp3"];
     NSString *path = [self.destinationDirectory stringByAppendingPathComponent:fileName];
     // Make unique if the file already exists.
@@ -403,8 +487,11 @@ static NSString *KyoSCDownloadExtensionForMime(NSString *mime, NSString *protoco
                 self.state = KyoSCDownloadStateFinished;
                 os_log(OS_LOG_DEFAULT, "KyoSC Download: saved %{public}@", path);
             } else {
+                NSInteger dlStatus = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+                os_log(OS_LOG_DEFAULT, "KyoSC Download: download failed status=%ld err=%{public}@",
+                       (long)dlStatus, error.localizedDescription ?: @"");
                 if (error.code != NSURLErrorCancelled) {
-                    self.lastError = error.localizedDescription ?: @"Download failed.";
+                    self.lastError = error.localizedDescription ?: [NSString stringWithFormat:@"Download failed (HTTP %ld).", (long)dlStatus];
                     self.state = KyoSCDownloadStateFailed;
                 } else {
                     self.state = KyoSCDownloadStateIdle;

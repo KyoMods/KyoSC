@@ -1,4 +1,5 @@
 #import "KyoSCGlassTabBar.h"
+#import "KyoSCDownloader.h"
 #import "KyoSCGlass.h"
 #import "KyoSCLyrics.h"
 #import <AVFoundation/AVFoundation.h>
@@ -33,6 +34,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 @property (nonatomic, strong) UILabel *miniTitleLabel;
 @property (nonatomic, strong) UILabel *miniArtistLabel;
 @property (nonatomic, strong) UIButton *miniLikeButton;
+@property (nonatomic, strong) UIButton *miniDownloadButton;
 @property (nonatomic, strong) AVRoutePickerView *miniRoutePicker;
 @property (nonatomic, strong) UIButton *miniPlayButton;
 @property (nonatomic, strong) UIButton *miniNextButton;
@@ -146,6 +148,16 @@ static const CGFloat kStockTabRowHeight = 49.0;
     [_miniLikeButton addTarget:self action:@selector(handleMiniLikeTap:) forControlEvents:UIControlEventTouchUpInside];
     [_miniContentContainer addSubview:_miniLikeButton];
 
+    UIImageSymbolConfiguration *dlCfg = [UIImageSymbolConfiguration configurationWithPointSize:14.5 weight:UIImageSymbolWeightMedium];
+    _miniDownloadButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _miniDownloadButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.80];
+    [_miniDownloadButton setImage:[[UIImage systemImageNamed:@"arrow.down.circle" withConfiguration:dlCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    [_miniDownloadButton addTarget:self action:@selector(handleMiniDownloadDown:) forControlEvents:UIControlEventTouchDown];
+    [_miniDownloadButton addTarget:self action:@selector(handleMiniDownloadCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [_miniDownloadButton addTarget:self action:@selector(handleMiniDownloadTap:) forControlEvents:UIControlEventTouchUpInside];
+    _miniDownloadButton.accessibilityLabel = @"Download MP3";
+    [_miniContentContainer addSubview:_miniDownloadButton];
+
     _miniRoutePicker = [[AVRoutePickerView alloc] init];
     _miniRoutePicker.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
     _miniRoutePicker.activeTintColor = KyoSCAccentColor();
@@ -218,6 +230,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 - (void)startTimerAndObservers {
     [self ensureItemChangedObserver];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:KyoSCPlaybackStateDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleDownloadChanged:) name:KyoSCDownloadDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handlePlaybackChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
 
@@ -463,10 +476,12 @@ static const CGFloat kStockTabRowHeight = 49.0;
     self.miniRoutePicker.bounds = CGRectMake(0.0, 0.0, routeW, 32.0);
     self.miniRoutePicker.center = CGPointMake(CGRectGetMinX(self.miniPlayButton.frame) - gap - routeW * 0.5, kMiniHeight * 0.5);
     self.miniLikeButton.frame = CGRectMake(CGRectGetMinX(self.miniPlayButton.frame) - gap - routeW - gap - likeW, (kMiniHeight - btnH) * 0.5, likeW, btnH);
+    CGFloat downloadW = 30.0;
+    self.miniDownloadButton.frame = CGRectMake(CGRectGetMinX(self.miniLikeButton.frame) - gap - downloadW, (kMiniHeight - btnH) * 0.5, downloadW, btnH);
 
     // Inline "Title • Artist" on line 1, active AirPlay output name (or artist) on line 2.
     CGFloat textX = CGRectGetMaxX(self.miniArtwork.frame) + 10.0;
-    CGFloat textW = MAX(0.0, (CGRectGetMinX(self.miniLikeButton.frame) - 6.0) - textX);
+    CGFloat textW = MAX(0.0, (CGRectGetMinX(self.miniDownloadButton.frame) - 6.0) - textX);
     CGFloat titleY = self.miniArtistLabel.hidden ? 19.5 : 11.0;
     self.miniTitleLabel.frame = CGRectMake(textX, titleY, textW, 17.0);
     self.miniArtistLabel.frame = CGRectMake(textX, 29.0, textW, 15.0);
@@ -575,7 +590,7 @@ static const CGFloat kStockTabRowHeight = 49.0;
 
 - (UIView * _Nullable)snapshotTrackContent {
     if (CGRectIsEmpty(self.miniContentContainer.bounds) || self.miniPlayerView.hidden) return nil;
-    CGFloat rightClipX = CGRectGetMinX(self.miniLikeButton.frame) - 4.0;
+    CGFloat rightClipX = CGRectGetMinX(self.miniDownloadButton.frame) - 4.0;
     CGRect crop = CGRectMake(0.0, 0.0, MAX(1.0, rightClipX), kMiniHeight);
     UIView *holder = [[UIView alloc] initWithFrame:crop];
     holder.userInteractionEnabled = NO;
@@ -690,8 +705,8 @@ static const CGFloat kStockTabRowHeight = 49.0;
         }
     }
     CGFloat textX = CGRectGetMaxX(self.miniArtwork.frame) + 10.0;
-    CGFloat textW = self.miniLikeButton.frame.size.width > 0.0
-        ? MAX(0.0, (CGRectGetMinX(self.miniLikeButton.frame) - 6.0) - textX)
+    CGFloat textW = self.miniDownloadButton.frame.size.width > 0.0
+        ? MAX(0.0, (CGRectGetMinX(self.miniDownloadButton.frame) - 6.0) - textX)
         : self.miniTitleLabel.frame.size.width;
     if (extOut && extOut.portName.length > 0) {
         NSMutableAttributedString *routeText = [[NSMutableAttributedString alloc] init];
@@ -776,6 +791,35 @@ static const CGFloat kStockTabRowHeight = 49.0;
 }
 
 #pragma mark - Actions
+
+- (void)handleDownloadChanged:(NSNotification *)note {
+    [self updateMiniDownloadState];
+}
+
+- (void)handleMiniDownloadDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.82); }
+- (void)handleMiniDownloadCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }
+- (void)handleMiniDownloadTap:(UIButton *)sender {
+    KyoSCApplyPressScale(sender, NO, 1.0);
+    [self.impactHaptic impactOccurred];
+    KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+    if (dl.state == KyoSCDownloadStateResolving || dl.state == KyoSCDownloadStateDownloading) {
+        [dl cancel];
+    } else {
+        [dl downloadCurrentTrack];
+    }
+    [self updateMiniDownloadState];
+}
+
+- (void)updateMiniDownloadState {
+    KyoSCDownloader *dl = [KyoSCDownloader sharedDownloader];
+    KyoSCDownloadState state = dl.state;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:14.5 weight:UIImageSymbolWeightMedium];
+    NSString *sym = @"arrow.down.circle";
+    if (state == KyoSCDownloadStateResolving || state == KyoSCDownloadStateDownloading) sym = @"xmark";
+    else if (state == KyoSCDownloadStateFinished) sym = @"checkmark.circle.fill";
+    [self.miniDownloadButton setImage:[[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    self.miniDownloadButton.tintColor = (state == KyoSCDownloadStateFinished) ? KyoSCAccentColor() : [UIColor colorWithWhite:1.0 alpha:0.80];
+}
 
 - (void)handleMiniLikeDown:(UIButton *)sender { KyoSCApplyPressScale(sender, YES, 0.82); }
 - (void)handleMiniLikeCancel:(UIButton *)sender { KyoSCApplyPressScale(sender, NO, 1.0); }

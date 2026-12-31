@@ -1023,11 +1023,13 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     self.elapsedLabel.frame = CGRectMake(padX, timeY, 76.0, 15.0);
     self.remainingLabel.frame = CGRectMake(w - padX - 76.0, timeY, 76.0, 15.0);
 
-    // Title, tappable artist row, and trailing Like + Download circle buttons (Chroma/Apple Music placement).
-    CGFloat infoY = scrubCenterY - 112.0;
+    // Title, tappable artist row, and trailing Download + Like circle buttons (Chroma/Apple Music placement).
+    CGFloat infoY = scrubCenterY - 70.0;
     CGFloat likeSide = 36.0;
-    CGFloat likeColumnX = w - padX - likeSide * 0.5;
-    CGFloat infoTextW = MAX(0.0, contentW - likeSide - 12.0);
+    CGFloat likeCenterX = w - padX - likeSide * 0.5;
+    CGFloat likeGap = 10.0;
+    CGFloat downloadCenterX = likeCenterX - likeSide - likeGap;
+    CGFloat infoTextW = MAX(0.0, contentW - (likeSide * 2.0 + likeGap) - 12.0);
     self.baseTitleFrame = CGRectMake(padX, infoY, infoTextW, 26.0);
     self.baseArtistFrame = CGRectMake(padX, infoY + 24.0, infoTextW, 28.0);
     self.titleLabel.bounds = CGRectMake(0.0, 0.0, infoTextW, 26.0);
@@ -1035,7 +1037,7 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     self.artistButton.bounds = CGRectMake(0.0, 0.0, infoTextW, 28.0);
     self.artistButton.center = CGPointMake(CGRectGetMidX(self.baseArtistFrame), CGRectGetMidY(self.baseArtistFrame));
     self.likeButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
-    self.likeButton.center = CGPointMake(likeColumnX, infoY + 20.0);
+    self.likeButton.center = CGPointMake(likeCenterX, infoY + 26.0);
     if (self.likeButton.subviews.firstObject != self.likeGlassView) {
         [self.likeButton insertSubview:self.likeGlassView atIndex:0];
     }
@@ -1044,7 +1046,7 @@ static CGFloat KyoSCRamp(CGFloat from, CGFloat to, CGFloat t) {
     self.likeGlyphView.frame = self.likeButton.bounds;
 
     self.downloadButton.bounds = CGRectMake(0.0, 0.0, likeSide, likeSide);
-    self.downloadButton.center = CGPointMake(likeColumnX, infoY + 60.0);
+    self.downloadButton.center = CGPointMake(downloadCenterX, infoY + 26.0);
     if (self.downloadButton.subviews.firstObject != self.downloadGlassView) {
         [self.downloadButton insertSubview:self.downloadGlassView atIndex:0];
     }

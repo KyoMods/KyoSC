@@ -116,7 +116,7 @@ fi
 ldid -r "$main"
 ldid -r "$lib"
 
-version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" "$app" <<'PY'
+version=$(python3 - "$main" "$app/Info.plist" "$root/Assets/AppIcons/PNG" "$app" "${TARGET_BUNDLE_ID:-app.kyosc.ios}" <<'PY'
 import sys, struct, plistlib, pathlib
 
 exe, info, icons_dir, app_dir = map(pathlib.Path, sys.argv[1:5])
@@ -160,6 +160,12 @@ b[end + 24:end + 24 + len(path)] = path
 exe.write_bytes(b)
 
 plist_dirty = False
+
+# Use unified KyoSC Bundle ID (override with TARGET_BUNDLE_ID=... if needed).
+target_bundle_id = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else 'app.kyosc.ios'
+if p.get('CFBundleIdentifier') != target_bundle_id:
+    p['CFBundleIdentifier'] = target_bundle_id
+    plist_dirty = True
 
 # Disable legacy UI compatibility mode so iOS 26/27 renders real Liquid Glass
 # (Liquid Glass plist).

@@ -7,6 +7,7 @@
 #import "KyoSCGlassTabBar.h"
 #import "KyoSCGlassPlayerViewController.h"
 #import "KyoSCGlassUI.h"
+#import "KyoSCDownloader.h"
 
 @interface _TtC10SoundCloud6TabBar : UITabBar
 @property (nonatomic, strong) UIView *backgroundView;
@@ -688,6 +689,35 @@ static KyoSCGlassDockCoordinator *KyoSCGetCoordinator(_TtC10SoundCloud20RootTabB
 %end
 %end
 
+%group SCStreamURLCaptureHooks
+%hook AVURLAsset
+
+- (instancetype)initWithURL:(NSURL *)URL options:(NSDictionary<NSString *, id> *)options {
+    id asset = %orig;
+    if ([URL isKindOfClass:[NSURL class]]) {
+        NSString *host = URL.host.lowercaseString ?: @"";
+        if ([host containsString:@"sndcdn"] || [host containsString:@"soundcloud"] ||
+            [URL.path.lowercaseString containsString:@".mp3"] || [URL.path.lowercaseString containsString:@".m3u8"]) {
+            NSDictionary *headers = nil;
+            id h = options[@"AVURLAssetHTTPHeaderFieldsKey"];
+            if ([h isKindOfClass:[NSDictionary class]]) {
+                NSMutableDictionary *copy = [NSMutableDictionary dictionary];
+                [(NSDictionary *)h enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+                    if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSString class]]) {
+                        copy[key] = value;
+                    }
+                }];
+                headers = copy;
+            }
+            [[KyoSCDownloader sharedDownloader] noteStreamingURL:URL headers:headers];
+        }
+    }
+    return asset;
+}
+
+%end
+%end
+
 void KyoSCInitGlassUI(void) {
     NSUInteger installed = 0;
     if (objc_getClass("_TtC10SoundCloud20RootTabBarController")) { %init(RootTabBarGlassHooks); installed++; }
@@ -699,5 +729,6 @@ void KyoSCInitGlassUI(void) {
     if (objc_getClass("_TtC8Playback17NativeQueuePlayer")) { %init(SCNativePlayerSyncHooks); installed++; }
     if (objc_getClass("TrackPlayerPresenter")) { %init(SCTrackLikeSyncHooks); installed++; }
     if (objc_getClass("TrackPlayerViewController")) { %init(SCTrackCommentsAutoOpenHooks); installed++; }
+    if (objc_getClass("AVURLAsset")) { %init(SCStreamURLCaptureHooks); installed++; }
     os_log(OS_LOG_DEFAULT, "KyoSC Glass UI initialized (installed=%{public}lu)", (unsigned long)installed);
 }

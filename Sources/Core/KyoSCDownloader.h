@@ -28,6 +28,9 @@ typedef NS_ENUM(NSInteger, KyoSCDownloadState) {
 - (void)downloadItem:(nullable id)item;
 
 - (void)cancel;
+
+// Captured from the app's own AVURLAsset requests (fallback stream source).
+- (void)noteStreamingURL:(nullable NSURL *)url headers:(nullable NSDictionary<NSString *, NSString *> *)headers;
 @end
 
 NS_ASSUME_NONNULL_END
