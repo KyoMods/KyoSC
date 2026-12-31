@@ -19,6 +19,7 @@ lib=$app/Frameworks/KyoSC.dylib
 
 unzip -q "$sourceIPA" "$main" "$app/Info.plist" "$app/AppIcon60x60@2x.png" "$app/AppIcon76x76@2x~ipad.png"
 unzip -q "$sourceIPA" "$app/PlugIns/*.appex/Info.plist" 2>/dev/null || true
+unzip -q "$sourceIPA" "$app/Watch/*.app/Info.plist" "$app/Watch/*.app/PlugIns/*.appex/Info.plist" 2>/dev/null || true
 mkdir -p "$app/Frameworks"
 cp "$out/KyoSC.dylib" "$lib"
 
@@ -265,6 +266,15 @@ if plugins_dir.is_dir():
         if ep_dirty:
             ext_info.write_bytes(plistlib.dumps(ep, fmt=plistlib.FMT_BINARY))
 
+watch_dir = app_dir / 'Watch'
+if watch_dir.is_dir():
+    watch_infos = sorted(watch_dir.glob('*.app/Info.plist')) + sorted(watch_dir.glob('*.app/PlugIns/*.appex/Info.plist'))
+    for w_info in watch_infos:
+        wp = plistlib.loads(w_info.read_bytes())
+        _, wp_dirty = rewrite_bundle_refs(wp, 'com.soundcloud.TouchApp', target_bundle_id)
+        if wp_dirty:
+            w_info.write_bytes(plistlib.dumps(wp, fmt=plistlib.FMT_BINARY))
+
 print(version)
 PY
 )
@@ -273,8 +283,11 @@ ext_plists=()
 while IFS= read -r -d '' f; do
     ext_plists+=("$f")
 done < <(find "$app/PlugIns" -maxdepth 2 -path '*.appex/Info.plist' -print0 2>/dev/null | sort -z || true)
+while IFS= read -r -d '' f; do
+    ext_plists+=("$f")
+done < <(find "$app/Watch" -maxdepth 4 \( -path '*.app/Info.plist' -o -path '*.app/PlugIns/*.appex/Info.plist' \) -print0 2>/dev/null | sort -z || true)
 
-zip -q "$sourceIPA" --out unsigned.ipa -d "$app/_CodeSignature/*" "$app/PlugIns/*.appex/_CodeSignature/*"
+zip -q "$sourceIPA" --out unsigned.ipa -d "$app/_CodeSignature/*" "$app/PlugIns/*.appex/_CodeSignature/*" "$app/Watch/*.app/_CodeSignature/*" "$app/Watch/*.app/PlugIns/*.appex/_CodeSignature/*"
 zip -q unsigned.ipa "$main" "$lib" "$app/Info.plist" "${icon_files[@]}" "${ext_plists[@]}"
 unzip -tq unsigned.ipa
 unzip -p unsigned.ipa "$main" | cmp - "$main"
